@@ -12,6 +12,7 @@ actions!(
         NewProject,
         NewWindow,
         OpenFolder,
+        ImportCodeWorkspace,
         SaveFile,
         CloseTab,
         CloseWindow,

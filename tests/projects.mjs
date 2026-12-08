@@ -3,7 +3,8 @@
 // through the project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, switching
 // back to the list layout, and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
 // project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows; and
-// that the shown project's colour is the window's accent.
+// that the shown project's colour is the window's accent. And a VS Code / Cursor .code-workspace imported as a
+// section of projects.
 // Build first: cargo build --features test-support   Usage: node tests/projects.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -208,6 +209,24 @@ try {
   s = await state();
   check(active(s).group === adopted?.id, `in the list layout ⌘1 is the list's first terminal (${active(s).id})`);
   await shot('projects-3-list.png');
+
+  // A VS Code / Cursor workspace file (comments, trailing commas, a folder that's gone): its folders come in as
+  // projects under a section named after the file, and the list layout shows that section's heading.
+  const cws = path.join(work, 'Client.code-workspace');
+  fs.writeFileSync(cws, `{
+    // written by Cursor
+    "folders": [ { "name": "Frontend (web)", "path": "demo-app" }, { "path": "./blog" }, { "path": "gone" }, ],
+  }`);
+  const before = (await state()).terminals.length;
+  const imp = await send({ cmd: 'project', op: 'import', path: cws });
+  s = await waitFor((s) => s.terminals.length === before + 2);
+  const imported = s.projects.filter((p) => p.section === 'Client').map((p) => p.name).join();
+  check(!imp.error && imported === 'Frontend (web),blog', `an imported workspace's folders are projects under its section (${imp.error ?? imported})`);
+  s = await waitFor((s) => s.rail.some((r) => r.kind === 'section' && r.name === 'Client'));
+  check(s.rail.some((r) => r.kind === 'section' && r.name === 'Client'), 'the list layout shows the section heading');
+  const bad = await send({ cmd: 'project', op: 'import', path: path.join(work, 'nope.code-workspace') });
+  check(!!bad.error, `a file that can't be read is refused (${bad.error})`);
+  await shot('projects-3b-imported.png');
 
   // ⇧⌘N opens a whole new window.
   await key('n', 'cmd-shift');

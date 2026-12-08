@@ -87,6 +87,9 @@ their history. How both comparisons were measured, and how to run them yourself,
   tinted), move it to a group or close it.
 - **Workspaces that save themselves.** Terminals, folders, names, groups, sections, their order, open files and layout come back when you
   reopen Tern; older workspaces are a click away in **File → Open recent**.
+- **Bring your IDE workspaces.** **File → Import VS Code / Cursor workspace…** (or the button on the start screen)
+  opens a `.code-workspace` file's folders as projects, under a section named after the file. Import several into
+  one window to keep each workspace's projects together.
 - **Tab completion and path suggestions.** Tab completes as your shell does. While you type an argument at the
   prompt, a list under it shows the files and folders that match, read from that folder; after `cd`, `pushd` and
   `rmdir` it lists only folders. ↑/↓ pick an entry, Tab types it (a folder's own entries are listed next), Escape
