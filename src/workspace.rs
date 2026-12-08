@@ -1783,7 +1783,7 @@ impl WorkspaceView {
     }
 
     /// The "list" layout's rows: terminals in order; a group's header comes where its first terminal
-    /// is, its members under it.
+    /// is, its members under it, and a section's heading before its first group.
     fn list_rows(&mut self, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
         let mut seen = HashSet::new();
         let mut rows: Vec<(Target, AnyElement)> = vec![];
@@ -1797,10 +1797,36 @@ impl WorkspaceView {
                     let members: Vec<usize> =
                         (0..self.terminals.len()).filter(|&j| self.terminals[j].read(cx).state.group.as_deref() == Some(&group.id)).collect();
                     let has_active = self.active.is_some_and(|a| members.contains(&a));
+                    // A section's heading comes before its first group; a hidden section hides its groups.
+                    let in_section = group.section.as_ref().is_some_and(|s| self.ws.sections.iter().any(|x| &x.id == s));
+                    if let Some(section) = group.section.as_ref().and_then(|s| self.ws.sections.iter().find(|x| &x.id == s).cloned()) {
+                        if seen.insert(section.id.clone()) {
+                            let terms = self.section_members(&section.id, cx);
+                            let groups: HashSet<_> = terms.iter().filter_map(|&j| self.terminals[j].read(cx).state.group.clone()).collect();
+                            let active_in = self.active.is_some_and(|a| terms.contains(&a));
+                            rows.push((Target::Section(section.id.clone()), self.section_header(&section, groups.len(), active_in, cx)));
+                        }
+                        if section.collapsed {
+                            continue;
+                        }
+                    }
+                    let start = rows.len();
                     rows.push((Target::Group(group.id.clone()), self.group_header(&group, members.len(), has_active, cx)));
                     if !group.collapsed {
                         for j in members {
                             rows.push((Target::Term(self.terminals[j].read(cx).state.id.clone()), self.term_item(j, Some(&group), cx)));
+                        }
+                    }
+                    // Under a section: indented, with a guide line down the left, as children of its heading.
+                    if in_section {
+                        for (_, row) in &mut rows[start..] {
+                            let inner = std::mem::replace(row, div().into_any_element());
+                            *row = div()
+                                .relative()
+                                .pl(px(14.))
+                                .child(div().absolute().left(px(11.)).top_0().bottom_0().w(px(1.)).bg(c(theme::LINE_STRONG)))
+                                .child(inner)
+                                .into_any_element();
                         }
                     }
                 }
@@ -1855,16 +1881,16 @@ impl WorkspaceView {
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(26.))
-            .mt(px(6.))
+            .h(px(32.))
+            .mt(px(8.))
             .mb(px(2.))
             .pl(px(6.))
             .pr(px(32.))
             .rounded(px(6.))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(theme::MUTED))
-            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            .text_size(px(14.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(c(theme::TEXT))
+            .hover(|s| s.bg(c(theme::HOVER)))
             // A hidden section holding the active project shows where you are.
             .when(has_active && section.collapsed, |d| {
                 d.bg(c(theme::RAISED))

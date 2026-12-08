@@ -205,6 +205,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
+| The list layout shows section headings too, with the sections' projects indented under a guide line | Sections had only been drawn in the "tabs" layout, so in the default layout a section's projects looked like loose ones. Section headings are larger and brighter than project rows so they read as the parent. |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 
