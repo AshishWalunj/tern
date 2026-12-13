@@ -1,0 +1,75 @@
+version: 2.1
+
+# The five-project benchmark (tests/bench-projects.mjs): Tern with five projects open at once, ten terminals, on an
+# Apple silicon Mac, for every pull request and every commit on main. Staying light is the point of Tern, so the
+# check fails when memory or CPU go over tests/bench-budget.json.
+#
+# The rest runs in GitHub Actions: formatting, unit tests and the build (.github/workflows/ci.yml), and the issue
+# and branch rules (.github/workflows/pr-rules.yml).
+
+executors:
+  mac:
+    macos:
+      # CircleCI retires old images. When this one goes, pick a newer one from
+      # https://circleci.com/docs/guides/execution-managed/using-macos/ (it must offer m4pro.medium).
+      xcode: "27.2"
+    resource_class: m4pro.medium
+
+jobs:
+  five-projects:
+    executor: mac
+    steps:
+      - checkout
+      - run:
+          name: Skip when nothing in the app changed
+          command: |
+            # Docs, the website and packaging can't change memory or CPU; skipping saves macOS minutes.
+            # The check still reports success, so a required check isn't left waiting.
+            if [ "$CIRCLE_BRANCH" = main ]; then
+              base=$(git rev-parse HEAD~1)
+            else
+              git fetch --quiet origin main
+              base=$(git merge-base HEAD FETCH_HEAD)
+            fi
+            changed=$(git diff --name-only "$base" HEAD)
+            printf 'Changed since %s:\n%s\n' "$base" "$changed"
+            app=$(printf '%s\n' "$changed" | grep -vE '^(docs/|site/|packaging/|Casks/|assets/|\.github/|[^/]+\.md$)' || true)
+            if [ -n "$changed" ] && [ -z "$app" ]; then
+              echo "Only docs, the website or packaging changed: no benchmark needed."
+              circleci-agent step halt
+            fi
+      - run:
+          name: Rust and the Metal compiler
+          command: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            echo 'source "$HOME/.cargo/env"' >> "$BASH_ENV"
+            # GPUI compiles its shaders while building; since Xcode 26 the Metal compiler is a separate download.
+            xcrun -sdk macosx metal -v > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+            node --version
+      - restore_cache:
+          keys:
+            - v1-release-{{ arch }}-{{ checksum "Cargo.lock" }}
+            - v1-release-{{ arch }}-
+      - run:
+          name: Build (release)
+          command: cargo build --release --locked
+          no_output_timeout: 30m
+      - save_cache:
+          key: v1-release-{{ arch }}-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - target/release
+      - run:
+          name: Five projects at once
+          command: node tests/bench-projects.mjs target/release/tern --json bench/results.json --junit bench/junit.xml
+          no_output_timeout: 10m
+      - store_test_results:
+          path: bench
+      - store_artifacts:
+          path: bench
+
+workflows:
+  benchmark:
+    jobs:
+      - five-projects

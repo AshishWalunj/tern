@@ -401,7 +401,9 @@ Every change is measured before and after; [docs/history.md](docs/history.md) re
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build Tern,
-how the code is laid out, how to run the tests, and the one rule every change follows: keep it small and fast.
+how the code is laid out, how to run the tests, and the rules every change follows: it starts from an issue, it is
+made on a branch named after that issue, and it keeps Tern small and fast with five projects open at once. Working
+with an AI agent? [AGENTS.md](AGENTS.md) gives it the same rules.
 
 ## License
 

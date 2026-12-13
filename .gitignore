@@ -1,5 +1,6 @@
 target/
 .DS_Store
 graphify-out/
-# Local Claude Code settings
-.claude/
+# Local Claude Code settings. .claude/settings.json is shared: it keeps Claude Code's name out of commits.
+.claude/*
+!.claude/settings.json

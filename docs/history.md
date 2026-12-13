@@ -161,6 +161,23 @@ Scope rule: few features. A new feature has to serve one of the four above.
     panel open: 121–129 MB before and 126–132 MB after, about 1 MB for each project's own panels, and nothing used
     while idle; a switch of project is handled in 1.0–1.5 ms instead of 6.8–8.7 ms, and 50 switches use 1.21–1.32 s
     of CPU before and 0.93–0.95 s after.
+27. **Rules for every change, checked by CI, and the five-project benchmark** (2026-12-13). Asked for: every change,
+    by a person or any AI agent, starts from an issue and is made on a branch named after it, and every change is
+    tested with five projects open at once. `AGENTS.md` gives agents the rules (`CLAUDE.md` and `GEMINI.md` import
+    it); `scripts/check-branch.mjs` checks a branch's name, `<type>/<issue>-<a few words>`, that its issue is open and
+    that the pull request closes it, run by `.github/workflows/pr-rules.yml`; `tests/bench-projects.mjs` opens five
+    projects with ten terminals and fails over `tests/bench-budget.json`, run by CircleCI on an M4 Pro Mac. On an M4
+    Pro (release build, six runs): startup 0.5–1.1 s, idle 83–85 MB and 0–0.3% CPU, every project's files, diff and
+    Git panel open 116 MB, four hidden projects printing 0.5–0.6%, a 300,000-line burst 0.5–1.1 s of CPU, settled
+    94–131 MB. Memory is the median of one reading a second: single readings jumped by up to 100 MB for a second or
+    two (once while settled, at 1.5% CPU), which would fail a check at random. The first run on CircleCI's virtual
+    M4 Pro (macOS 26.6.2) took 3 min 54 s, 1 min 56 s of it building from nothing: startup 0.95 s, idle 54 MB and
+    0.2% CPU, every project open 69 MB, four hidden projects printing 0.7%, the burst 0.44 s, settled 86 MB.
+    Also asked for: no AI attribution in commits (36 of the 40 commits on `main` then ended with `Co-Authored-By:
+    Claude`). `.claude/settings.json` turns Claude Code's off; `.githooks/commit-msg` removes any AI tool's
+    trailer or "Generated with" line from every commit; `scripts/check-commits.mjs` refuses them in a pull request's
+    commits, authors and description. The commits already on `main` were left as they are: rewriting them would
+    change every hash and the release tags.
 
 ## Decisions and why
 
@@ -168,6 +185,9 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | --- | --- |
 | Rust + GPUI instead of Electron | One process drawn on the GPU, no bundled browser; GPUI and alacritty_terminal both run on Windows. |
 | alacritty_terminal as the terminal engine | A proven engine; hidden terminals keep their output but are not drawn. |
+| The issue and branch rules run in GitHub Actions, the benchmark in CircleCI | The rules read pull request details: GitHub Actions sees them for pull requests from forks, free on a public repository, while CircleCI builds forks only under its older OAuth integration (the organization uses its GitHub App, so a maintainer pushes a fork's branch here to benchmark it). The benchmark needs a steady Mac: CircleCI's M4 Pro is the chip the README's numbers come from. |
+| `pull_request_target` for the rules | It runs the check as it is on `main`, so a pull request can't change the check it is held to; it reads only the pull request's details and never runs its code. |
+| The benchmark skips docs-only changes | CircleCI's free plan gives about 150 macOS minutes a month, and each run builds Tern in release mode before measuring. |
 | Read a terminal's folder with `proc_pidinfo`, its program with `tcgetpgrp` | Polling `lsof` cost CPU; system calls are nearly free. |
 | Look up the git branch only after a command finishes | Avoids running git while the shell is busy. |
 | Re-check the folder on every quiet pause, plus once after each command | Fixes a race where `cd` output arrived after the check (it flaked under CPU load). |

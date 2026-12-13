@@ -1,0 +1,42 @@
+name: PR rules
+
+# Every change starts from an open issue and is made on a branch named after it, <type>/<issue>-<a few words>,
+# and its pull request closes that issue; its commits and description carry no AI tool's attribution
+# (CONTRIBUTING.md, AGENTS.md). This runs scripts/check-branch.mjs and scripts/check-commits.mjs on every pull
+# request, from forks too.
+#
+# pull_request_target runs the workflow and the scripts as they are on main, so a pull request can't change the
+# check it is held to. It reads only the pull request's details: it never checks out or runs the pull request's
+# code, which is what makes pull_request_target safe here.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  rules:
+    name: Issue, branch and commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Branch named after an open issue, which the description closes
+        env:
+          # Passed as variables, never written into the command: a branch name or description can hold anything.
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/check-branch.mjs "$BRANCH"
+      - name: No AI attribution in the commits or the description
+        # Runs even when the step above failed, so every problem shows at once.
+        if: ${{ !cancelled() }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/check-commits.mjs

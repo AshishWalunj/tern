@@ -4,14 +4,44 @@ Thanks for helping. Tern's goal is to let people keep their IDE closed: the term
 the parts of an IDE people really use, in an app that stays small and fast. This guide covers how to build it, how
 the code is laid out, how to test a change, and what makes a change easy to accept.
 
-## Before you start
+## How a change gets in
 
-- **Bugs**: open an issue with the steps, what you expected and what happened. A screenshot or a short recording
-  helps a lot.
-- **Small fixes** (typos, clear bugs, test gaps): send a pull request directly.
-- **New features**: open an issue first and describe the task you still leave Tern for. Tern deliberately has few
-  features; a feature fits when it saves a trip to the IDE and doesn't make the app noticeably heavier. Talking first
-  saves you from building something that can't be merged.
+Every change follows the same path, from a typo to a feature, whether a person or an AI agent writes it. CI checks
+it, so a pull request that skips a step can't be merged.
+
+1. **Open an issue first.** Look for an open issue that covers the work; if there is none, open one with the bug
+   report or feature idea template. For a bug: the steps, what you expected and what happened (a screenshot or a
+   short recording helps a lot). For a feature: the task you still leave Tern for. Wait for a maintainer to agree
+   before building a feature: Tern deliberately has few, and one fits when it saves a trip to the IDE and doesn't
+   make the app noticeably heavier. Talking first saves you from building something that can't be merged.
+2. **Make a branch named after the issue**, from an up-to-date `main`, in your fork if you can't push here:
+   `<type>/<issue number>-<a few words>`, for example `fix/42-long-branch-names` or `feat/57-split-terminal`. Types:
+   `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`. Lowercase, words joined by hyphens, at most 60
+   characters. `node scripts/check-branch.mjs` checks the branch you're on, and that its issue exists and is open.
+3. **Never push to `main`.** Every change reaches it through a pull request, one issue per pull request.
+4. **No AI attribution.** Commits and pull requests carry the names of the people who made them, not an AI tool's:
+   no `Co-authored-by: Claude …` (or Codex, Copilot, Cursor…) trailer, no "Generated with …" line, no 🤖, no AI
+   tool as a commit's author. You answer for what you submit, whatever helped you write it. Run
+   `git config core.hooksPath .githooks` once in your clone: its `commit-msg` hook removes those lines from every
+   commit. `node scripts/check-commits.mjs` checks the commits on your branch and tells you how to fix them.
+5. **Open a pull request** whose description closes the issue (`Closes #42`), with the template filled in.
+
+What runs on every pull request:
+
+| Check | Runs in | Fails when |
+| --- | --- | --- |
+| PR rules / Issue, branch and commits | GitHub Actions (`.github/workflows/pr-rules.yml`) | the branch isn't `<type>/<issue>-…`, the issue is missing or closed, the description doesn't close it, or a commit or the description carries AI attribution |
+| CI / check | GitHub Actions (`.github/workflows/ci.yml`) | `cargo fmt --check`, `cargo test` or the release build fails |
+| ci/circleci: five-projects | CircleCI (`.circleci/config.yml`), an M4 Pro Mac | memory or CPU with five projects open goes over `tests/bench-budget.json` (see [Keep it small and fast](#keep-it-small-and-fast)) |
+
+A pull request's branch can't be renamed: if the name is wrong, rename the branch (`git branch -m <new-name>`), push
+it and open a new pull request.
+
+**Using an AI agent?** [AGENTS.md](AGENTS.md) gives it these rules. Codex, Cursor, GitHub Copilot, Windsurf, Zed and
+most other agents read it by themselves; `CLAUDE.md` and `GEMINI.md` bring it to Claude Code and Gemini CLI. For a
+tool that reads none of them, point it at the file (in Aider: `--read AGENTS.md`). The shared `.claude/settings.json`
+stops Claude Code from adding its name to commits and pull requests; for other tools, turn their attribution off in
+their own settings, and the hook catches what is left.
 
 ## Build and run
 
@@ -92,6 +122,7 @@ node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
+node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
@@ -111,15 +142,29 @@ feature should come with a test in this style, and new logic with unit tests.
 
 ## Keep it small and fast
 
-Low memory and CPU are the point of Tern, so a change must not make them worse without a good reason. For changes
-to drawing, terminals, panels or anything that runs in the background:
+Low memory and CPU are the point of Tern, so a change must not make them worse without a good reason. The rule:
+**every change is tested with five projects open at once.**
 
 ```sh
 cargo build --release
-node tests/measure.mjs target/release/tern   # idle, files open, background output, a burst of output
+node tests/bench-projects.mjs                # five projects, ten terminals: what every pull request must pass
+node tests/measure.mjs target/release/tern   # one project: idle, files open, background output, a burst of output
 ```
 
-Run it before and after your change and put both results in the pull request. `node tests/compare-ide.mjs <three folders>` compares
+`tests/bench-projects.mjs` opens Tern with five git projects in the tabs layout, two terminals each, and measures
+memory and CPU idle, after every project's files, a diff and its Git panel are open, while four hidden projects
+print like dev servers, during a burst of 300,000 lines, and settled afterwards. CircleCI runs it on an M4 Pro Mac
+for every pull request that changes the app (not for docs, the website or packaging alone) and fails the check when
+a number goes over `tests/bench-budget.json`; the numbers are in the job's output and its Tests tab. Raise a budget
+only in the pull request that needs it, saying why the cost is worth it; lower it when Tern gets lighter.
+
+CircleCI doesn't start pipelines for pull requests from forks, so a maintainer runs the benchmark for one after
+reading its code, by pushing its branch to this repository: `gh pr checkout 57`, then
+`git push origin HEAD:fix/57-the-same-name`. The result shows on the pull request, since it is the same commit.
+
+For changes to drawing, terminals, panels or anything that runs in the background, run both scripts on `main` and on
+your branch and put both results in the pull request: the budget is set for CircleCI's Mac, so on your own Mac
+compare before and after. `node tests/compare-ide.mjs <three folders>` compares
 Tern with VS Code, Cursor and Antigravity on three projects with Claude Code in each (the README's table). `node tests/compare.mjs <three
 folders>` compares Tern with Terminal and Warp on the same work.
 
@@ -142,11 +187,11 @@ colours people set in `settings.json` reach every part of the app.
 
 ## Pull requests
 
-- One topic per pull request, with a description of what changed and why, how you tested it, and before/after
-  numbers when performance could be affected.
+- One issue per pull request, on a branch named after it, with a description that closes the issue and says what
+  changed and why, how you tested it, and before/after numbers when performance could be affected.
 - Small, focused commits with messages that explain the reason for the change.
 - When you make a decision others will wonder about, add a line to `docs/history.md`.
-- CI runs `cargo fmt --check`, `cargo test` and a release build on every pull request.
+- Every pull request must pass the three checks in [How a change gets in](#how-a-change-gets-in).
 
 ## Releasing
 
@@ -158,7 +203,8 @@ uncommitted:
 scripts/release.sh 0.3.1
 ```
 
-It sets the version in `Cargo.toml`, commits, tags `v0.3.1` and pushes. The Release workflow
+It sets the version in `Cargo.toml`, commits, tags `v0.3.1` and pushes. That commit is the one change that goes to
+`main` without a pull request, so only a maintainer allowed to bypass the branch protection can release. The Release workflow
 (`.github/workflows/release.yml`) then runs the unit tests, builds one Tern.app for Apple silicon and Intel Macs
 with `scripts/bundle.sh --universal --zip --dmg` and publishes `Tern-macos.zip` (for the updater, the install script
 and Homebrew) and `Tern.dmg` (for the website's download button), each with its `.sha256`, as the release, with

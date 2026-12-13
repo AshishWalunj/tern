@@ -1,0 +1,13 @@
+{
+  "about": "The most tests/bench-projects.mjs may measure on CircleCI's Mac (m4pro.medium) before a pull request fails. Memory in MB (the median reading), CPU in % of one core, the burst in CPU seconds, startup in ms. Raise a number only in the pull request that needs it, and say why there; lower them when Tern gets lighter. First set on 2026-12-13 from an M4 Pro Mac (idle 84 MB, every project open 116 MB, settled 94-131 MB, idle CPU 0-0.3%, burst 0.5-1.1 s), with room for CircleCI's virtual machines until its own numbers are known.",
+  "startup.ms": 8000,
+  "idle.memoryMB": 140,
+  "idle.cpu": 2,
+  "allOpen.memoryMB": 190,
+  "allOpen.cpu": 2,
+  "background.cpu": 3,
+  "burst.cpuSeconds": 3,
+  "burst.memoryAfterMB": 220,
+  "settled.memoryMB": 220,
+  "settled.cpu": 2
+}
