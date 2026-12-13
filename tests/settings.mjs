@@ -1,6 +1,6 @@
-// Checks settings.json through the control socket (TERN_TEST=1): tinted terminal rows, what the
-// terminal list shows, the light theme, the file being re-read when it changes, and the Settings
-// page that shows in place of the terminals.
+// Checks settings.json through the control socket (TERN_TEST=1): tinted terminals, what the project
+// list shows and where it goes, the light theme, the file being re-read when it changes, and the
+// Settings page that shows in place of the terminals.
 // Build first: cargo build --features test-support   Usage: node tests/settings.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -127,14 +127,21 @@ try {
   s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'appearance', 3000);
   check(s.workspaces[0].settingsPage === 'appearance', `Settings… shows the Settings page (${s.workspaces[0].settingsPage})`);
   await shot(send, 'settings-6-page-appearance.png');
-  await send({ cmd: 'settings_page', op: 'section', value: 'list' });
-  s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'list', 2000);
-  check(s.workspaces[0].settingsPage === 'list', 'a section in the list on the left shows its settings');
+  await send({ cmd: 'settings_page', op: 'section', value: 'projects' });
+  s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'projects', 2000);
+  check(s.workspaces[0].settingsPage === 'projects', 'a section in the list on the left shows its settings');
   const branchBefore = s.settings.file.terminalList.showBranch;
   await send({ cmd: 'settings_page', op: 'toggle', value: 'branch' });
   check(readFile().terminalList.showBranch === !branchBefore, 'a switch on the page writes settings.json at once');
   await send({ cmd: 'settings_page', op: 'toggle', value: 'branch' });
-  await shot(send, 'settings-7-page-list.png');
+  await shot(send, 'settings-7-page-projects.png');
+  await send({ cmd: 'settings_page', op: 'projects', value: 'top' });
+  s = await send({ cmd: 'state' });
+  check(readFile().terminalList.projects === 'top' && s.workspaces[0].projectsOnTop, 'Show projects: On top is saved and applies at once');
+  await shot(send, 'settings-7b-page-projects-top.png');
+  await send({ cmd: 'settings_page', op: 'projects', value: 'left' });
+  s = await send({ cmd: 'state' });
+  check(readFile().terminalList.projects === 'left' && !s.workspaces[0].projectsOnTop, 'and On the left puts them back');
   await send({ cmd: 'settings_page', op: 'section', value: 'terminal' });
   await send({ cmd: 'settings_page', op: 'font_size', value: 15 });
   s = await send({ cmd: 'state' });

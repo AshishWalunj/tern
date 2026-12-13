@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::actions::CloseSettings;
 use crate::paths;
-use crate::settings::{self, DEFAULT_FONT_SIZE, ListLayout, Settings, ThemeChoice};
+use crate::settings::{self, DEFAULT_FONT_SIZE, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::ui;
 use crate::update::{self, Status, Updates};
@@ -28,19 +28,19 @@ pub enum SettingsEvent {
 pub enum Section {
     Appearance,
     Terminal,
-    TerminalList,
+    Projects,
     File,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [Section::Appearance, Section::Terminal, Section::TerminalList, Section::File, Section::Updates];
+    pub const ALL: [Section; 5] = [Section::Appearance, Section::Terminal, Section::Projects, Section::File, Section::Updates];
 
     fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
             Section::Terminal => "Terminal",
-            Section::TerminalList => "Terminal list",
+            Section::Projects => "Projects",
             Section::File => "Settings file",
             Section::Updates => "Updates",
         }
@@ -50,7 +50,7 @@ impl Section {
         match self {
             Section::Appearance => "icons/palette.svg",
             Section::Terminal => "icons/terminal.svg",
-            Section::TerminalList => "icons/panel-left.svg",
+            Section::Projects => "icons/panel-left.svg",
             Section::File => "icons/file-text.svg",
             Section::Updates => "icons/circle-arrow-up.svg",
         }
@@ -60,7 +60,7 @@ impl Section {
         match self {
             Section::Appearance => "How Tern looks.",
             Section::Terminal => "The text in your terminals.",
-            Section::TerminalList => "How terminals are laid out, and what the list on the left shows.",
+            Section::Projects => "Where your projects go, and what each one shows.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
             Section::Updates => "New versions of Tern, from its releases on GitHub.",
         }
@@ -71,7 +71,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::Terminal => "terminal",
-            Section::TerminalList => "list",
+            Section::Projects => "projects",
             Section::File => "file",
             Section::Updates => "updates",
         }
@@ -296,9 +296,9 @@ impl SettingsPage {
         )]
     }
 
-    fn terminal_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn projects(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let l = cx.global::<Settings>().file.terminal_list.clone();
-        let tabs = l.layout == ListLayout::Tabs;
+        let top = l.projects == ProjectList::Top;
         let switch = |id: &'static str, on: bool, key: &'static str| {
             Switch::new(id).checked(on).on_click(move |_, _, cx| crate::app::toggle_list_detail(key, cx)).into_any_element()
         };
@@ -308,31 +308,35 @@ impl SettingsPage {
             group(
                 "Layout",
                 vec![row(
-                    "Show terminals as",
-                    if tabs {
-                        "Projects on the left; the selected project's terminals as tabs on top."
+                    "Show projects",
+                    if top {
+                        "In a bar along the top. The shown project's terminals are tabs under it."
                     } else {
-                        "Every terminal in the list on the left, under its project."
+                        "In a list on the left. The shown project's terminals are tabs on top."
                     },
                     segmented(vec![
-                        ("layout-list", "List on the left", !tabs, Box::new(|cx: &mut App| crate::app::set_list_layout("list", cx))),
-                        ("layout-tabs", "Tabs on top", tabs, Box::new(|cx: &mut App| crate::app::set_list_layout("tabs", cx))),
+                        ("projects-left", "On the left", !top, Box::new(|cx: &mut App| crate::app::set_project_list("left", cx))),
+                        ("projects-top", "On top", top, Box::new(|cx: &mut App| crate::app::set_project_list("top", cx))),
                     ]),
                 )],
             ),
             group(
-                if tabs { "Each project shows" } else { "Each terminal shows" },
-                vec![
-                    row("Folder", "The folder it is in.", switch("show-folder", l.show_folder, "folder")),
-                    row("Branch", "The git branch checked out there.", switch("show-branch", l.show_branch, "branch")),
-                    row("Running program", "What is running in it, such as a server or an AI agent.", switch("show-program", l.show_program, "program")),
-                ],
+                "Each project shows",
+                // The bar along the top has room for names only; folder and branch are in its tooltips.
+                [
+                    (!top).then(|| row("Folder", "The folder it is in.", switch("show-folder", l.show_folder, "folder"))),
+                    (!top).then(|| row("Branch", "The git branch checked out there.", switch("show-branch", l.show_branch, "branch"))),
+                    Some(row("Running program", "What is running in it, such as a server or an AI agent.", switch("show-program", l.show_program, "program"))),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             group(
                 "Colour",
                 vec![row(
                     "Tint strength",
-                    "How strongly a terminal's colour tints its row. Pick a colour from a terminal's menu.",
+                    "How strongly a terminal's colour tints its tab. Pick a colour from a tab's menu.",
                     stepper("tint", format!("{:.0}%", strength * 100.), strength > 0., strength < 1., move |up, cx| {
                         set_strength(strength + if up { 0.04 } else { -0.04 }, cx)
                     }),
@@ -414,7 +418,7 @@ impl SettingsPage {
     }
 
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
-    /// "font_size" (a number), "layout" ("list"/"tabs"), "open_file" (as "Open in editor").
+    /// "font_size" (a number), "projects" ("left"/"top"), "open_file" (as "Open in editor").
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, cx: &mut Context<Self>) {
         match op {
             "section" => {
@@ -427,7 +431,7 @@ impl SettingsPage {
                 let size = arg.as_f64().unwrap_or(DEFAULT_FONT_SIZE as f64) as f32;
                 settings::update(cx, |f| f.font_size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
             }
-            "layout" => crate::app::set_list_layout(arg.as_str().unwrap_or("list"), cx),
+            "projects" => crate::app::set_project_list(arg.as_str().unwrap_or("left"), cx),
             "open_file" => {
                 settings::ensure_file(cx);
                 cx.emit(SettingsEvent::OpenFile(settings::path()));
@@ -443,7 +447,7 @@ impl Render for SettingsPage {
         let groups = match section {
             Section::Appearance => self.appearance(cx),
             Section::Terminal => self.terminal(cx),
-            Section::TerminalList => self.terminal_list(cx),
+            Section::Projects => self.projects(cx),
             Section::File => self.file(cx),
             Section::Updates => self.updates(cx),
         };

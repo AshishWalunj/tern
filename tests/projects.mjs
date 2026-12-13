@@ -1,7 +1,7 @@
-// Checks the "tabs" layout through the control socket (TERN_TEST=1): projects in the list on the left, the
-// selected project's terminals as tabs on top, ⌘T adding a tab to the project, ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] moving
-// through the project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, switching
-// back to the list layout, and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
+// Checks projects through the control socket (TERN_TEST=1): projects in the list on the left, the selected
+// project's terminals as tabs on top, ⌘T adding a tab to the project, ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] moving through the
+// project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, moving the projects to a
+// bar on top (saved, with an older layout setting dropped from the file), and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
 // project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows;
 // that each project keeps its own open files, side panel and Git panel, saved with it; that the shown
 // project's colour is the window's accent while every project's row keeps its own colour; that a file from
@@ -32,7 +32,7 @@ for (const [repo, branch] of [[app, 'main'], [blog, 'drafts']]) {
 }
 fs.writeFileSync(path.join(blog, 'post.md'), '# post\n'); // so the Git panel tells the two repositories apart
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
-// A terminal in no group comes first, so ⌘1 means different terminals in the two layouts.
+// A terminal in no group comes first: the terminals in no group are a project too.
 const terms = [
   { id: 'h1', cwd: work },
   { id: 'a1', cwd: app, title: 'server', group: 'g1' },
@@ -41,7 +41,8 @@ const terms = [
 const groups = [{ id: 'g1', name: 'demo-app', color: 'blue' }];
 fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'projects', folder: app, terminals: terms, groups, activeTerminalId: 'a2', openFiles: [], layout }] }));
 const settingsFile = path.join(ud, 'settings.json');
-fs.writeFileSync(settingsFile, JSON.stringify({ terminalList: { layout: 'tabs' } }));
+// As an older Tern wrote it: "layout" chose between a list of terminals and tabs, which are all there is now.
+fs.writeFileSync(settingsFile, JSON.stringify({ terminalList: { layout: 'list' } }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -276,15 +277,21 @@ try {
   check(r2.ok && fs.readFileSync(keep, 'utf8') === 'pasted from somewhere\n', 'saving it writes the text where you chose');
   check(s.tabs.includes('kept.md') && !s.tabs.includes('Untitled-1') && !s.activeDirty, `and the tab is that file now (${JSON.stringify(s.tabs)})`);
 
-  // Back to the list layout: no tab bar, and ⌘1 is the list's first row (here a group) again.
-  const r = await send({ cmd: 'settings', op: 'layout', value: 'list' });
-  check(r.file.terminalList.layout === 'list' && JSON.parse(fs.readFileSync(settingsFile, 'utf8')).terminalList.layout === 'list', 'the layout setting is saved');
-  s = await state();
-  check(s.tabBar.length === 0, 'the list layout has no tab bar');
+  // The projects on top: saved (the old layout setting goes from the file), the tabs stay, ⌘1 is still the first
+  // project, and a click on a project there shows it.
+  const r = await send({ cmd: 'settings', op: 'projects', value: 'top' });
+  const written = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).terminalList;
+  check(r.file.terminalList.projects === 'top' && written.projects === 'top', `the setting is saved (${JSON.stringify(written)})`);
+  check(!('layout' in written), 'and the older layout setting is dropped from the file');
   await key('1', 'cmd');
+  await send({ cmd: 'mouse', kind: 'move', x: 600, y: 400 });
   s = await state();
-  check(active(s).group === adopted?.id, `in the list layout ⌘1 is the list's first row (${active(s).id})`);
-  await shot('projects-3-list.png');
+  check(s.projectsOnTop && active(s).group === adopted?.id && s.tabBar.length > 0, `on top, ⌘1 is still the first project, its terminals tabs (${active(s).id} ${JSON.stringify(s.tabBar)})`);
+  const second = s.rail.filter((x) => x.kind === 'project')[1];
+  await send({ cmd: 'mouse', kind: 'click', x: second.x + second.w / 2, y: second.y + second.h / 2 });
+  s = await waitFor((s) => s.projects[1]?.active);
+  check(s.projects[1]?.active, `a click on a project on top shows it (${second.name})`);
+  await shot('projects-3-top.png');
 
   // ⇧⌘N opens a whole new window.
   await key('n', 'cmd-shift');

@@ -3,8 +3,9 @@
 // when a number goes over tests/bench-budget.json. Keeping Tern light is the point of Tern, so this is a rule:
 // a change must pass it.
 //
-// Five throwaway git repositories (120 source files each, a few changed so the Git panel has work), in the "tabs"
-// layout with two terminals per project: ten shells. It measures, in order:
+// Five throwaway git repositories (120 source files each, a few changed so the Git panel has work), with two
+// terminals (tabs) per project: ten shells. The projects are in the list on the left, or with --projects top in the
+// bar along the top. It measures, in order:
 //   startup     until all ten terminals are up and each shows its branch
 //   idle        five projects open, nothing else
 //   allOpen     after visiting every project: Files panel, two files and a diff open, the Git panel
@@ -15,7 +16,7 @@
 // every reading go to --json); CPU is the share of one core. Only Tern is counted, not the shells or their programs.
 //
 // Build first: cargo build --release
-// Usage: node tests/bench-projects.mjs [binary] [--budget file] [--json out.json] [--junit out.xml]
+// Usage: node tests/bench-projects.mjs [binary] [--projects left|top] [--budget file] [--json out.json] [--junit out.xml]
 // The budget is set for CircleCI's Mac (an M4 Pro). On your own Mac, compare your branch with main instead.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -33,6 +34,7 @@ const opt = (name, def) => {
 const budgetFile = opt('--budget', path.join(root, 'tests/bench-budget.json'));
 const jsonOut = opt('--json', null);
 const junitOut = opt('--junit', null);
+const projectsAt = opt('--projects', 'left');
 const bin = path.resolve(args[0] ?? path.join(root, 'target/release/tern'));
 if (!fs.existsSync(bin)) {
   console.error(`No Tern at ${bin}. Build it first: cargo build --release`);
@@ -100,7 +102,7 @@ fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openW
   id: 'w', name: 'bench', folder: repos[0].dir, terminals, groups, activeTerminalId: 'p0a', openFiles: [], layout,
   bounds: { x: 0, y: 33, width: 1280, height: 800 },
 }] }));
-fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: { layout: 'tabs' }, checkForUpdates: false }));
+fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: { projects: projectsAt }, checkForUpdates: false }));
 
 // ---------- measuring ----------
 

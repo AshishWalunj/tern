@@ -1,8 +1,9 @@
-// Checks dragging in the terminal list through the control socket (TERN_TEST=1), with real mouse drags: in the
-// "tabs" layout, projects dragged up and down the list, sections that hold projects (a project dragged into one,
-// next to one inside it or out of it, a whole section dragged), tabs dragged along the tab bar, onto another
-// project or past the end of the list; in the "list" layout, a terminal dragged into a group, taking its project's
-// open files along. The order and the sections are saved.
+// Checks dragging in the project list through the control socket (TERN_TEST=1), with real mouse drags: projects
+// dragged up and down the list, sections that hold projects (a project dragged into one, next to one inside it or
+// out of it, a whole section dragged), tabs dragged along the tab bar, onto another project or past the end of the
+// list. The order and the sections are saved. Then with the projects on top: projects and sections dragged across
+// the bar, a section folded away with a click, and a tab dropped on a project there, taking its project's open
+// files along.
 // Build first: cargo build --features test-support   Usage: node tests/drag.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { spawn } from 'node:child_process';
@@ -36,7 +37,7 @@ const groups = [
 ];
 const stateFile = path.join(ud, 'state.json');
 fs.writeFileSync(stateFile, JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'drag', folder: dir('api'), terminals: terms, groups, activeTerminalId: 'a1', openFiles: [], layout }] }));
-fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: { layout: 'tabs', showFolder: false, showBranch: false, showProgram: false } }));
+fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: { showFolder: false, showBranch: false, showProgram: false } }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -89,7 +90,8 @@ try {
     const across = opts.across ?? false;
     const at = (r, f) => (across ? { x: r.x + r.w * f, y: r.y + r.h / 2 } : { x: r.x + 40, y: r.y + r.h * f });
     const a = at(from, 0.5);
-    const b = where === 'end' ? { x: to.x + 40, y: to.y + to.h + 30 } : at(to, { before: 0.2, after: 0.8, into: 0.5 }[where]);
+    const past = across ? { x: to.x + to.w + 30, y: to.y + to.h / 2 } : { x: to.x + 40, y: to.y + to.h + 30 };
+    const b = where === 'end' ? past : at(to, { before: 0.2, after: 0.8, into: 0.5 }[where]);
     return send({ cmd: 'mouse', kind: 'drag', x: a.x, y: a.y, to_x: b.x, to_y: b.y, hold: opts.hold });
   };
   const order = (s) => s.terminals.map((t) => t.id).join(' ');
@@ -187,23 +189,58 @@ try {
   s = await drawn();
   check(list(s) === 'web notes blog api' && s.sections.length === 0, `removing a section keeps its projects (${list(s)})`);
 
-  // The "list" layout: a terminal dragged onto a group's header joins the group.
-  await send({ cmd: 'settings', op: 'layout', value: 'list' });
+  // The projects on top: the same list in a row across the window, above the tabs.
+  await send({ cmd: 'settings', op: 'projects', value: 'top' });
   s = await drawn();
-  check(s.rail.some((r) => r.kind === 'group' && r.name === 'notes'), `the list layout shows groups (${s.rail.map((r) => `${r.kind}:${r.name}`)})`);
-  // A file open in web, shown, before its only terminal goes.
+  const row = (s) => s.rail.every((r, i) => Math.abs(r.y - s.rail[0].y) < 1 && (i === 0 || r.x > s.rail[i - 1].x));
+  check(s.projectsOnTop && list(s) === 'web notes blog api' && row(s) && s.rail[0].y < s.tabRects[0]?.y,
+    `on top, the projects are a row above the tabs (${s.rail.map((r) => `${r.name}@${Math.round(r.x)},${Math.round(r.y)}`).join(' ')})`);
+  // Dragged across: before and after another.
+  await drag(rect(s, 'project', 'api'), rect(s, 'project', 'web'), 'before', { across: true, hold: true });
+  await shot('drag-6-top-project.png');
+  s = await state();
+  const web = rect(s, 'project', 'web');
+  await send({ cmd: 'mouse', kind: 'release', x: web.x + web.w * 0.2, y: web.y + web.h / 2 });
+  s = await drawn();
+  check(list(s) === 'api web notes blog', `on top, a project dropped before another goes before it (${list(s)})`);
+  await drag(rect(s, 'project', 'api'), rect(s, 'project', 'notes'), 'after', { across: true });
+  s = await drawn();
+  check(list(s) === 'web notes api blog', `and one dropped after another goes after it (${list(s)})`);
+  // A section on top: its name comes before its projects; a project dropped on it goes in, a click folds them away.
+  await send({ cmd: 'project', op: 'new_section', index: 1 });
+  for (let i = 0; i < 5 && (await state()).renaming !== 'section'; i++) await sleep(150);
+  await key('enter');
+  s = await drawn();
+  check(list(s) === 'web [New section: notes] api blog' && s.rail.map((r) => r.kind).join(' ') === 'project section project project project',
+    `on top, a section comes before its projects (${s.rail.map((r) => `${r.kind}:${r.name}`).join(' ')})`);
+  await drag(rect(s, 'project', 'blog'), rect(s, 'section', 'New section'), 'into', { across: true });
+  s = await drawn();
+  check(list(s) === 'web [New section: notes blog] api', `on top, a project dropped on a section goes into it (${list(s)})`);
+  await drag(rect(s, 'section', 'New section'), rect(s, 'project', 'web'), 'before', { across: true });
+  s = await drawn();
+  check(list(s) === '[New section: notes blog] web api', `on top, a section moves with its projects (${list(s)})`);
+  const chip = rect(s, 'section', 'New section');
+  await send({ cmd: 'mouse', x: chip.x + chip.w / 2, y: chip.y + chip.h / 2 });
+  s = await drawn();
+  check(s.sections[0]?.collapsed && s.rail.map((r) => r.name).join() === 'New section,web,api', `on top, a click on a section hides its projects (${s.rail.map((r) => r.name)})`);
+  await shot('drag-7-top-section.png');
+  await send({ cmd: 'project', op: 'toggle_section', section: 0 });
+
+  // A tab dropped on a project on top moves the terminal there; a project left empty is gone, and its open files go
+  // where its terminal went.
   fs.writeFileSync(path.join(dir('web'), 'index.html'), '<p>web</p>\n');
-  await send({ cmd: 'action', name: `select_terminal:${s.terminals.findIndex((t) => t.id === 'w1')}` });
+  s = await state();
+  await send({ cmd: 'project', op: 'select', index: s.projects.findIndex((p) => p.name === 'web') });
   await send({ cmd: 'open', path: path.join(dir('web'), 'index.html') });
   for (let i = 0; i < 40 && !(await state()).tabs.includes('index.html'); i++) await sleep(100);
   s = await drawn();
-  check(JSON.stringify(s.tabs) === '["index.html"]', `web has a file open (${JSON.stringify(s.tabs)})`);
-  await drag(rect(s, 'term', 'web'), rect(s, 'group', 'blog'), 'into');
+  check(JSON.stringify(s.tabs) === '["index.html"]' && JSON.stringify(s.tabBar) === '["web"]', `web has a file open (${JSON.stringify(s.tabs)} ${JSON.stringify(s.tabBar)})`);
+  await drag(rect(s, 'term', 'web', s.tabRects), rect(s, 'project', 'blog'), 'into', { across: true });
   s = await drawn();
-  check(s.terminals.find((t) => t.id === 'w1')?.group === 'g3', `a terminal dropped on a group joins it (${s.terminals.find((t) => t.id === 'w1')?.group})`);
-  check(!s.groups.some((g) => g.id === 'g2'), 'the group it left, now empty, is gone');
-  check(JSON.stringify(s.tabs) === '["index.html"]', `and its project's open files go with it (${JSON.stringify(s.tabs)})`);
-  await shot('drag-6-list.png');
+  check(s.terminals.find((t) => t.id === 'w1')?.group === 'g3', `on top, a tab dropped on a project joins it (${s.terminals.find((t) => t.id === 'w1')?.group})`);
+  check(!s.groups.some((g) => g.id === 'g2') && !s.projects.some((p) => p.name === 'web'), 'the project it left, now empty, is gone');
+  check(s.tabs.includes('index.html'), `and its open files go with it (${JSON.stringify(s.tabs)})`);
+  await shot('drag-8-top-tab.png');
 
   await send({ cmd: 'quit' });
   close();

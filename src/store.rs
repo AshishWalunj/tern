@@ -42,14 +42,12 @@ pub struct Group {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    #[serde(default)]
-    pub collapsed: bool,
-    /// Id of the section the group is filed under in the "tabs" layout's project list.
+    /// Id of the section the group is filed under in the project list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
 }
 
-/// A named heading in the "tabs" layout's project list that holds several projects (groups).
+/// A named heading in the project list that holds several projects (groups).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Section {
@@ -75,8 +73,8 @@ pub struct Layout {
     pub editor_fraction: f32,
     /// The Git panel shows changed files as a folder tree rather than a list.
     pub git_tree: bool,
-    /// The list on the left (terminals, or projects) is collapsed to a strip of squares, one per
-    /// project, that still switch between them.
+    /// The project list on the left is collapsed to a strip of squares, one per project, that
+    /// still switch between them.
     pub rail_collapsed: bool,
 }
 

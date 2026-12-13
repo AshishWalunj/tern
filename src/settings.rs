@@ -1,5 +1,5 @@
-//! Settings, kept in `settings.json` next to the saved workspaces: theme, terminal font, what the
-//! terminal list shows, and colour overrides. The file is read at start and read again only when
+//! Settings, kept in `settings.json` next to the saved workspaces: theme, terminal font, where
+//! the projects go and what their list shows, and colour overrides. The file is read at start and read again only when
 //! it changes (checked with one file-status call, piggybacked on the 2-second open-file check), so
 //! settings cost nothing while Tern sits idle. Changing a setting from a menu rewrites the file,
 //! so the file always lists every option with its current value.
@@ -26,22 +26,23 @@ pub enum ThemeChoice {
     System,
 }
 
-/// How a window shows its terminals.
+/// Where a window's projects go. Their terminals are always tabs on top of the terminal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ListLayout {
-    /// Every terminal in the list on the left, under its project's header.
+pub enum ProjectList {
+    /// A list on the left, which can collapse to a square per project.
     #[default]
-    List,
-    /// Projects in the list on the left; the selected project's terminals as tabs on top.
-    Tabs,
+    Left,
+    /// A bar across the window under the title bar.
+    Top,
 }
 
-/// How terminals are laid out, and what each row in the list shows under its name.
+/// Where the projects go, and what each project in the list shows under its name. (The key is
+/// still `terminalList`: the list once held terminals, and renaming it would reset these.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TerminalList {
-    pub layout: ListLayout,
+    pub projects: ProjectList,
     pub show_folder: bool,
     pub show_branch: bool,
     pub show_program: bool,
@@ -51,7 +52,7 @@ pub struct TerminalList {
 
 impl Default for TerminalList {
     fn default() -> Self {
-        TerminalList { layout: ListLayout::List, show_folder: true, show_branch: true, show_program: true, color_strength: 0.16 }
+        TerminalList { projects: ProjectList::Left, show_folder: true, show_branch: true, show_program: true, color_strength: 0.16 }
     }
 }
 
@@ -346,16 +347,28 @@ mod tests {
     fn syntax_errors_reject_the_file() {
         assert!(parse(r#"{"theme": "light",}"#).is_err());
         assert!(parse(r#"{"theme": "sepia"}"#).is_err());
-        assert!(parse(r#"{"terminalList": {"layout": "grid"}}"#).is_err());
+        assert!(parse(r#"{"terminalList": {"projects": "right"}}"#).is_err());
     }
 
     #[test]
-    fn terminals_as_a_list_or_tabs() {
-        assert_eq!(parse("{}").unwrap().0.terminal_list.layout, ListLayout::List);
-        let (f, problems) = parse(r#"{"terminalList": {"layout": "tabs"}}"#).unwrap();
+    fn projects_on_the_left_or_on_top() {
+        assert_eq!(parse("{}").unwrap().0.terminal_list.projects, ProjectList::Left);
+        let (f, problems) = parse(r#"{"terminalList": {"projects": "top"}}"#).unwrap();
         assert!(problems.is_empty());
-        assert_eq!(f.terminal_list.layout, ListLayout::Tabs);
+        assert_eq!(f.terminal_list.projects, ProjectList::Top);
         assert!(f.terminal_list.show_branch, "the other list settings keep their defaults");
+    }
+
+    #[test]
+    fn the_old_terminal_layout_is_ignored() {
+        // "layout" chose a list of terminals or tabs; terminals are always tabs now.
+        for old in ["list", "tabs", "grid"] {
+            let (f, problems) = parse(&format!(r#"{{"terminalList": {{"layout": "{old}", "showBranch": false}}}}"#)).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(f.terminal_list.projects, ProjectList::Left);
+            assert!(!f.terminal_list.show_branch, "the rest of the list's settings still apply");
+            assert!(!serde_json::to_string(&f).unwrap().contains("layout"), "rewriting the file drops it");
+        }
     }
 
     #[test]

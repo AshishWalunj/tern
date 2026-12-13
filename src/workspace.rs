@@ -1,4 +1,5 @@
-//! A workspace window: the terminal list, the Files and Git panels, terminals and the editor.
+//! A workspace window: the projects (a list on the left or a bar on top), the shown project's
+//! terminals as tabs, the Files and Git panels and the editor.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ use crate::gitpanel::{GitPanel, GitPanelEvent};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, TerminalEntry};
 use crate::paths;
 use crate::remote;
-use crate::settings::{self, ListLayout, Settings};
+use crate::settings::{self, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, Workspace, new_id, project_key};
 use crate::terminal::view::{TerminalEvent, TerminalView};
@@ -47,23 +48,22 @@ enum Rename {
     Section(String, Entity<InputState>),
 }
 
-/// Something dragged in the terminal list or the tab bar.
+/// Something dragged in the project list or the tab bar.
 #[derive(Clone, Debug, PartialEq)]
 enum Dragged {
-    /// A project (by group id; None: the terminals in no group), or a group's header in the
-    /// "list" layout.
+    /// A project (by group id; None: the terminals in no group).
     Project(Option<String>),
     Section(String),
-    /// A tab, or a terminal's row in the "list" layout (by terminal id).
+    /// A tab (by terminal id).
     Term(String),
 }
 
-/// What a dragged item is over: a row of the list on the left, a tab, or the space after the list.
+/// What a dragged item is over: a project or section in the project list, a tab, or the space
+/// after the list.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Project(Option<String>),
     Section(String),
-    Group(String),
     Term(String),
     End,
 }
@@ -116,7 +116,8 @@ pub struct WorkspaceView {
     git_count: Option<usize>,
     drag: Option<Drag>,
     rename: Option<Rename>,
-    /// The rows of the list on the left as last drawn, and where a dragged item would go there.
+    /// The project list's rows (or, on top, its items) as last drawn, and where a dragged item
+    /// would go there.
     rail_rows: Vec<Target>,
     rail_scroll: ScrollHandle,
     rail_drop: DropAt,
@@ -148,7 +149,7 @@ pub struct WorkspaceView {
 /// Width of the collapsed list on the left.
 const COLLAPSED_RAIL: f32 = 52.;
 
-/// A project in the list on the left: its row, the terminal it shows, and what its square shows.
+/// A project in the project list: its row, the terminal it shows, and what its square shows.
 struct RailEntry {
     target: Target,
     term: usize,
@@ -269,7 +270,7 @@ impl WorkspaceView {
         };
 
         // Start each saved terminal in its folder.
-        let size = view.size_hint(window);
+        let size = view.size_hint(window, cx);
         let saved = if view.ws.terminals.is_empty() {
             let folder = if view.ws.folder.as_os_str().is_empty() { paths::home() } else { view.ws.folder.clone() };
             vec![TerminalState::new(folder)]
@@ -292,10 +293,9 @@ impl WorkspaceView {
     }
 
     /// Terminal size before the first layout: the window size divided by a typical cell.
-    fn size_hint(&self, window: &Window) -> (u16, u16) {
+    fn size_hint(&self, window: &Window, cx: &App) -> (u16, u16) {
         let vp = window.viewport_size();
-        let rail = if self.ws.layout.rail_collapsed { COLLAPSED_RAIL } else { self.ws.layout.rail_width };
-        let w = f32::from(vp.width) - rail - 40.;
+        let w = f32::from(vp.width) - self.rail_width(cx) - 40.;
         let h = f32::from(vp.height) - 60.;
         (((w / 8.).max(20.)) as u16, ((h / 17.).max(5.)) as u16)
     }
@@ -602,12 +602,6 @@ impl WorkspaceView {
             (st.group.clone(), st.id.clone())
         };
         self.recent_tab.insert(group, id);
-        // Showing a terminal opens its group if it was collapsed.
-        if let Some(gid) = term.read(cx).state.group.clone()
-            && let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid)
-        {
-            g.collapsed = false;
-        }
         term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
         self.sync_shown(window, cx);
@@ -881,7 +875,7 @@ impl WorkspaceView {
 
     fn create_group(&mut self, name: String) -> String {
         let used: Vec<Option<String>> = self.ws.groups.iter().map(|g| g.color.clone()).collect();
-        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), collapsed: false, section: None };
+        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), section: None };
         let id = group.id.clone();
         self.ws.groups.push(group);
         id
@@ -940,7 +934,7 @@ impl WorkspaceView {
                 Slot { section: self.section_of(&group), group }
             })
             .collect();
-        let order = arrange::tidy(&slots, self.tabs_layout(cx));
+        let order = arrange::tidy(&slots);
         self.apply_order(order);
     }
 
@@ -970,22 +964,6 @@ impl WorkspaceView {
         self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
-    }
-
-    fn toggle_group(&mut self, gid: &str, cx: &mut Context<Self>) {
-        if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
-            g.collapsed = !g.collapsed;
-        }
-        self.save(cx);
-        cx.notify();
-    }
-
-    /// Remove the group; its terminals stay open.
-    fn ungroup(&mut self, gid: &str, cx: &mut Context<Self>) {
-        for t in self.group_members(gid, cx) {
-            t.update(cx, |t, _| t.state.group = None);
-        }
-        self.after_group_change(cx);
     }
 
     fn new_terminal_in_group(&mut self, gid: &str, cx: &mut Context<Self>) {
@@ -1041,10 +1019,20 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    // ---------- projects (the list in the "tabs" layout) ----------
+    // ---------- projects ----------
 
-    fn tabs_layout(&self, cx: &App) -> bool {
-        cx.global::<Settings>().file.terminal_list.layout == ListLayout::Tabs
+    /// The projects are in a bar along the top rather than the list on the left.
+    fn projects_on_top(&self, cx: &App) -> bool {
+        cx.global::<Settings>().file.terminal_list.projects == ProjectList::Top
+    }
+
+    /// How wide the project list on the left is drawn: none when the projects are on top.
+    fn rail_width(&self, cx: &App) -> f32 {
+        match (self.projects_on_top(cx), self.ws.layout.rail_collapsed) {
+            (true, _) => 0.,
+            (false, true) => COLLAPSED_RAIL,
+            (false, false) => self.ws.layout.rail_width,
+        }
     }
 
     /// Projects in list order: each group, and None for the terminals in no group.
@@ -1119,9 +1107,9 @@ impl WorkspaceView {
         self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
     }
 
-    /// The terminals ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] move through: the whole list, or the active project's tabs.
+    /// The terminals ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the active project's tabs.
     fn switchable(&self, cx: &App) -> Vec<usize> {
-        if self.tabs_layout(cx) && self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { (0..self.terminals.len()).collect() }
+        if self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { (0..self.terminals.len()).collect() }
     }
 
     fn select_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1131,49 +1119,37 @@ impl WorkspaceView {
         }
     }
 
-    /// The projects in the list on the left, in order: what ⌘1…⌘9 pick and the collapsed list shows.
-    /// In the list layout, a terminal in no group has a row of its own, so it counts as a project.
+    /// The projects in order: what ⌘1…⌘9 pick and the collapsed list shows.
     fn rail_entries(&self, cx: &App) -> Vec<RailEntry> {
-        let tabs = self.tabs_layout(cx);
-        let mut seen: Vec<Option<String>> = vec![];
-        let mut out = vec![];
-        for (ix, t) in self.terminals.iter().enumerate() {
-            let state = &t.read(cx).state;
-            let group = state.group.clone();
-            let found = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
-            if !tabs && found.is_none() {
-                out.push(RailEntry {
-                    target: Target::Term(state.id.clone()),
-                    term: ix,
-                    name: t.read(cx).display_name(),
-                    color: state.color.as_deref().and_then(theme::tab_color),
-                    active: self.active == Some(ix),
-                    count: 1,
-                });
-            } else if !seen.contains(&group) {
-                seen.push(group.clone());
-                let Some(term) = self.project_tab(&group, cx) else { continue };
+        self.projects(cx)
+            .into_iter()
+            .filter_map(|group| {
+                let term = self.project_tab(&group, cx)?;
                 let members = self.project_members(&group, cx);
-                out.push(RailEntry {
-                    target: if tabs { Target::Project(group.clone()) } else { Target::Group(group.clone().unwrap_or_default()) },
+                let found = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
+                Some(RailEntry {
                     term,
                     name: self.project_name(&group, cx),
                     color: found.and_then(|g| g.color.as_deref()).and_then(theme::tab_color),
                     active: self.active.is_some_and(|a| members.contains(&a)),
                     count: members.len(),
-                });
-            }
-        }
-        out
+                    target: Target::Project(group),
+                })
+            })
+            .collect()
     }
 
-    /// The terminal ⌘1…⌘9 show: the nth project in the list on the left, at the tab it showed last.
+    /// The terminal ⌘1…⌘9 show: the nth project in the list, at the tab it showed last.
     fn nth_project(&self, n: usize, cx: &App) -> Option<usize> {
         self.rail_entries(cx).get(n).map(|e| e.term)
     }
 
     /// Collapse the list on the left to its squares, or expand it again. Saved with the workspace.
+    /// With the projects on top there is no list on the left to collapse.
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects_on_top(cx) {
+            return;
+        }
         let collapsed = !self.ws.layout.rail_collapsed;
         self.ws.layout.rail_collapsed = collapsed;
         if collapsed {
@@ -1343,7 +1319,7 @@ impl WorkspaceView {
         )
     }
 
-    // ---------- sections: headings that hold projects in the "tabs" layout's list ----------
+    // ---------- sections: headings that hold projects in the project list ----------
 
     /// The section a project is filed under.
     fn section_of(&self, project: &Option<String>) -> Option<String> {
@@ -1429,10 +1405,10 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    // ---------- dragging in the terminal list and the tab bar ----------
+    // ---------- dragging in the project list and the tab bar ----------
 
-    /// Whether `dragged` can be dropped on `target`, and where: `frac` is how far down the row
-    /// (or across the tab) the pointer is.
+    /// Whether `dragged` can be dropped on `target`, and where: `frac` is how far along the row
+    /// (down a row on the left, across a tab or a project on top) the pointer is.
     fn drop_side(&self, dragged: &Dragged, target: &Target, frac: f32, cx: &App) -> Option<Side> {
         let half = if frac < 0.5 { Side::Before } else { Side::After };
         let group_of = |id: &str| self.term_ix(id, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone());
@@ -1441,26 +1417,25 @@ impl WorkspaceView {
             // A project next to another (joining its section) or into a section.
             (Dragged::Project(p), Target::Project(q)) => (p != q).then_some(half),
             (Dragged::Project(_), Target::Section(_)) => Some(Side::Into),
-            // In the "list" layout: a group next to another group, or between terminals in no group.
-            (Dragged::Project(p), Target::Group(h)) => (p.as_ref() != Some(h)).then_some(half),
-            (Dragged::Project(_), Target::Term(t)) => group_of(t).is_none().then_some(half),
             // A section next to another, or next to a project in no section.
             (Dragged::Section(s), Target::Section(t)) => (s != t).then_some(half),
             (Dragged::Section(_), Target::Project(q)) => self.section_of(q).is_none().then_some(half),
-            // A terminal next to another (joining its group), or into a project or group.
+            // A tab next to another, or into another project.
             (Dragged::Term(id), Target::Term(t)) => (id != t).then_some(half),
             (Dragged::Term(id), Target::Project(q)) => (group_of(id) != *q).then_some(Side::Into),
-            (Dragged::Term(id), Target::Group(h)) => (group_of(id).as_ref() != Some(h)).then_some(Side::Into),
             _ => None,
         }
     }
 
-    /// Where the dragged item would go in the list on the left (`rail`) or among the tabs, with
-    /// the pointer where `e` says. Past the list's last row is `Target::End`; on the gap between
-    /// two rows the last answer stays.
+    /// Where the dragged item would go in the project list (`rail`) or among the tabs, with the
+    /// pointer where `e` says. Past the list's last row is `Target::End`; on the gap between two
+    /// rows the last answer stays.
     fn drop_at(&self, rail: bool, e: &DragMoveEvent<Dragged>, cx: &App) -> DropAt {
-        let (rows, scroll, kept, across) =
-            if rail { (&self.rail_rows, &self.rail_scroll, &self.rail_drop, false) } else { (&self.tab_rows, &self.tab_scroll, &self.tab_drop, true) };
+        let (rows, scroll, kept, across) = if rail {
+            (&self.rail_rows, &self.rail_scroll, &self.rail_drop, self.projects_on_top(cx))
+        } else {
+            (&self.tab_rows, &self.tab_scroll, &self.tab_drop, true)
+        };
         let (dragged, pos) = (e.drag(cx), e.event.position);
         if !e.bounds.contains(&pos) {
             return None;
@@ -1483,7 +1458,7 @@ impl WorkspaceView {
         kept.clone()
     }
 
-    /// The pointer moved while dragging: update the mark in the list on the left or the tab bar.
+    /// The pointer moved while dragging: update the mark in the project list or the tab bar.
     fn drag_over(&mut self, rail: bool, e: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
         let at = self.drop_at(rail, e, cx);
         let shown = if rail { &mut self.rail_drop } else { &mut self.tab_drop };
@@ -1497,14 +1472,12 @@ impl WorkspaceView {
     fn drop_dragged(&mut self, dragged: Dragged, at: DropAt, cx: &mut Context<Self>) {
         let Some((target, side)) = at else { return };
         self.reorder(cx); // the positions below assume a tidy list
-        let tabs = self.tabs_layout(cx);
         let moving: Vec<usize> = match dragged {
             Dragged::Project(p) => {
                 // A project joins the section of what it is put next to.
                 let sid = match &target {
                     Target::Project(q) => self.section_of(q),
                     Target::Section(s) => Some(s.clone()),
-                    Target::Group(h) => self.section_of(&Some(h.clone())),
                     Target::Term(_) | Target::End => None,
                 };
                 let p = if self.section_of(&p) == sid { p } else { self.file_project(p, sid, cx) };
@@ -1517,17 +1490,15 @@ impl WorkspaceView {
                 let group = match &target {
                     Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
                     Target::Project(q) => q.clone(),
-                    Target::Group(h) => Some(h.clone()),
                     Target::Section(_) => current.clone(),
-                    // Past the end of the "tabs" layout's list it becomes a project of its own.
-                    Target::End if tabs => {
+                    // Past the end of the project list it becomes a project of its own.
+                    Target::End => {
                         if current.is_some() && self.project_members(&current, cx).len() == 1 {
                             self.file_project(current.clone(), None, cx)
                         } else {
                             Some(self.create_group(paths::file_name(&self.terminals[ix].read(cx).root())))
                         }
                     }
-                    Target::End => None,
                 };
                 if group != current {
                     self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
@@ -1542,7 +1513,6 @@ impl WorkspaceView {
         let span: Vec<usize> = match &target {
             Target::Project(q) => self.project_members(q, cx),
             Target::Section(s) => self.section_members(s, cx),
-            Target::Group(h) => self.project_members(&Some(h.clone()), cx),
             Target::Term(t) => self.term_ix(t, cx).into_iter().collect(),
             Target::End => vec![],
         };
@@ -1736,7 +1706,7 @@ impl WorkspaceView {
         let ed = editor.read(cx);
         serde_json::json!({
             "id": self.ws.id, "name": self.ws.name, "terminals": terminals,
-            "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect::<Vec<_>>(),
+            "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color})).collect::<Vec<_>>(),
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
                 "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
                 "hue": format!("#{:06x}", self.project_hue_rgb(p)),
@@ -1744,10 +1714,11 @@ impl WorkspaceView {
                 "section": self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s)).map(|s| s.name.clone()),
             })).collect::<Vec<_>>(),
             "sections": self.sections(cx).iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "collapsed": s.collapsed})).collect::<Vec<_>>(),
-            // Rows of the list on the left and the tab bar's tabs where they were last drawn, for drags.
+            // Rows of the project list and the tab bar's tabs where they were last drawn, for drags.
             "rail": self.test_rects(&self.rail_rows, &self.rail_scroll, cx),
             "tabRects": self.test_rects(&self.tab_rows, &self.tab_scroll, cx),
-            "tabBar": if self.tabs_layout(cx) && self.active.is_some() {
+            "projectsOnTop": self.projects_on_top(cx),
+            "tabBar": if self.active.is_some() {
                 self.project_members(&self.active_group(cx), cx).iter().map(|&i| self.terminals[i].read(cx).tab_name()).collect::<Vec<_>>()
             } else { vec![] },
             "renaming": match &self.rename {
@@ -1782,7 +1753,6 @@ impl WorkspaceView {
                 let (kind, name) = match t {
                     Target::Project(p) => ("project", self.project_name(p, cx)),
                     Target::Section(s) => ("section", self.ws.sections.iter().find(|x| &x.id == s).map(|x| x.name.clone()).unwrap_or_default()),
-                    Target::Group(g) => ("group", self.ws.groups.iter().find(|x| &x.id == g).map(|x| x.name.clone()).unwrap_or_default()),
                     Target::Term(id) => ("term", self.term_ix(id, cx).map(|i| self.terminals[i].read(cx).tab_name()).unwrap_or_default()),
                     Target::End => ("end", String::new()),
                 };
@@ -1819,9 +1789,7 @@ impl WorkspaceView {
                     "group_project" => self.group_project(&id, cx),
                     "new_group" => self.move_to_new_group(&id, cx),
                     "move" => self.move_to_group(&id, value, cx),
-                    "toggle_group" => gid.iter().for_each(|g| self.toggle_group(g, cx)),
                     "group_color" => gid.iter().for_each(|g| self.set_group_color(g, value.clone(), cx)),
-                    "ungroup" => gid.iter().for_each(|g| self.ungroup(g, cx)),
                     "new_in_group" => gid.iter().for_each(|g| self.new_terminal_in_group(g, cx)),
                     _ => return serde_json::json!({"error": "unknown tab op"}),
                 }
@@ -2056,10 +2024,9 @@ impl WorkspaceView {
 
     fn start_rename_terminal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(term) = self.terminals.get(ix) else { return };
-        let tabs = self.tabs_layout(cx);
         let (id, name) = {
             let t = term.read(cx);
-            (t.state.id.clone(), if tabs { t.tab_name() } else { t.display_name() })
+            (t.state.id.clone(), t.tab_name())
         };
         let input = self.rename_input(name, window, cx);
         self.rename = Some(Rename::Terminal(id, input));
@@ -2204,7 +2171,17 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .child(div().flex().items_center().gap(px(2.)).min_w_0().pl(px(4.)).child(self.sidebar_button(cx)).child(name))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .min_w_0()
+                    .pl(px(4.))
+                    // On top, the projects have no list on the left to collapse.
+                    .when(!self.projects_on_top(cx), |d| d.child(self.sidebar_button(cx)))
+                    .child(name),
+            )
             .child(
                 div()
                     .flex()
@@ -2259,10 +2236,31 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The settings button under the project list (or at the end of the bar on top), with a dot
+    /// when a new version is waiting; then it opens Settings at Updates.
+    fn settings_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let update = crate::update::needs_attention(cx);
+        ui::icon_button("rail-settings", "icons/settings.svg", if update { "Settings (⌘,): a new version is available" } else { "Settings (⌘,)" })
+            .relative()
+            .when(update, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(7.)).rounded_full().bg(c(theme::AMBER))))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_settings_page(window, cx);
+                if update {
+                    this.show_settings_section(crate::settings_page::Section::Updates, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        ui::icon_button("rail-new", "icons/plus.svg", "Add a folder as a project (⌘N)")
+            .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
+            .into_any_element()
+    }
+
     /// The list on the left collapsed: a square per project with its initials, in its colour, that
-    /// shows it when clicked; the shown one is filled. Then new terminal (or project) and settings.
+    /// shows it when clicked; the shown one is filled. Then new project and settings.
     fn render_rail_collapsed(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = self.tabs_layout(cx);
         let entries = self.rail_entries(cx);
         self.rail_rows = entries.iter().map(|e| e.target.clone()).collect();
         let squares: Vec<AnyElement> = entries
@@ -2331,7 +2329,6 @@ impl WorkspaceView {
                     .into_any_element()
             })
             .collect();
-        let update = crate::update::needs_attention(cx);
         div()
             .w(px(COLLAPSED_RAIL))
             .h_full()
@@ -2350,39 +2347,18 @@ impl WorkspaceView {
                     .py(px(8.))
                     .border_t_1()
                     .border_color(c(theme::LINE))
-                    .child(ui::icon_button("rail-new", "icons/plus.svg", if tabs { "Add a folder as a project (⌘N)" } else { "New terminal (⌘T)" }).on_click(
-                        cx.listener(
-                            move |this, _, window, cx| {
-                                if tabs { this.on_new_project(&NewProject, window, cx) } else { this.on_new_terminal(&NewTerminal, window, cx) }
-                            },
-                        ),
-                    ))
-                    .child(
-                        ui::icon_button(
-                            "rail-settings",
-                            "icons/settings.svg",
-                            if update { "Settings (⌘,): a new version is available" } else { "Settings (⌘,)" },
-                        )
-                        .relative()
-                        .when(update, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(7.)).rounded_full().bg(c(theme::AMBER))))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_settings_page(window, cx);
-                            if update {
-                                this.show_settings_section(crate::settings_page::Section::Updates, cx);
-                            }
-                        })),
-                    ),
+                    .child(self.new_project_button(cx))
+                    .child(self.settings_button(cx)),
             )
             .into_any_element()
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = self.tabs_layout(cx);
-        let (targets, rows): (Vec<Target>, Vec<AnyElement>) = if tabs { self.project_rows(cx) } else { self.list_rows(cx) }.into_iter().unzip();
+        let (targets, rows): (Vec<Target>, Vec<AnyElement>) = self.project_rows(false, cx).into_iter().unzip();
         self.rail_rows = targets;
         let end_mark = matches!(self.rail_drop, Some((Target::End, _)));
         let new_button = div()
-            .id(if tabs { "new-project" } else { "new-term" })
+            .id("new-project")
             .flex_1()
             .flex()
             .items_center()
@@ -2394,14 +2370,10 @@ impl WorkspaceView {
             .border_color(c(theme::LINE))
             .text_color(c(theme::MUTED))
             .hover(|s| s.border_color(c(theme::LINE_STRONG)).bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
-            .tooltip(ui::tooltip(if tabs { "Add a folder as a project (⌘N)" } else { "New terminal in the same folder (⌘T)" }))
-            .on_click(cx.listener(
-                move |this, _, window, cx| {
-                    if tabs { this.on_new_project(&NewProject, window, cx) } else { this.on_new_terminal(&NewTerminal, window, cx) }
-                },
-            ))
+            .tooltip(ui::tooltip("Add a folder as a project (⌘N)"))
+            .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
             .child(ui::icon("icons/plus.svg", 16.))
-            .child(if tabs { "New project" } else { "New terminal" });
+            .child("New project");
         div()
             .w(px(self.ws.layout.rail_width))
             .h_full()
@@ -2438,67 +2410,29 @@ impl WorkspaceView {
                     .border_t_1()
                     .border_color(c(theme::LINE))
                     .child(new_button)
-                    .when(!tabs, |d| {
-                        d.child(
-                            ui::icon_button("add-project", "icons/folder-plus.svg", "Add a folder as a project (⌘N)")
-                                .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx))),
-                        )
-                    })
-                    .child({
-                        let update = crate::update::needs_attention(cx);
-                        ui::icon_button(
-                            "rail-settings",
-                            "icons/settings.svg",
-                            if update { "Settings (⌘,): a new version is available" } else { "Settings (⌘,)" },
-                        )
-                        .relative()
-                        .when(update, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(7.)).rounded_full().bg(c(theme::AMBER))))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_settings_page(window, cx);
-                            if update {
-                                this.show_settings_section(crate::settings_page::Section::Updates, cx);
-                            }
-                        }))
-                    }),
+                    .child(self.settings_button(cx)),
             )
             .into_any_element()
     }
 
-    /// The "list" layout's rows: terminals in order; a group's header comes where its first terminal
-    /// is, its members under it.
-    fn list_rows(&mut self, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
-        let mut seen = HashSet::new();
-        let mut rows: Vec<(Target, AnyElement)> = vec![];
-        for ix in 0..self.terminals.len() {
-            let gid = self.terminals[ix].read(cx).state.group.clone();
-            match gid.and_then(|g| self.ws.groups.iter().find(|x| x.id == g).cloned()) {
-                Some(group) => {
-                    if !seen.insert(group.id.clone()) {
-                        continue;
-                    }
-                    let members: Vec<usize> =
-                        (0..self.terminals.len()).filter(|&j| self.terminals[j].read(cx).state.group.as_deref() == Some(&group.id)).collect();
-                    let has_active = self.active.is_some_and(|a| members.contains(&a));
-                    rows.push((Target::Group(group.id.clone()), self.group_header(&group, members.len(), has_active, cx)));
-                    if !group.collapsed {
-                        for j in members {
-                            rows.push((Target::Term(self.terminals[j].read(cx).state.id.clone()), self.term_item(j, Some(&group), cx)));
-                        }
-                    }
-                }
-                None => rows.push((Target::Term(self.terminals[ix].read(cx).state.id.clone()), self.term_item(ix, None, cx))),
-            }
-        }
-        rows
-    }
-
-    /// The "tabs" layout's rows: projects in order; a section's header comes where its first
-    /// project is, its projects under it.
-    fn project_rows(&mut self, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
+    /// The project list's rows: projects in order; a section's header comes where its first
+    /// project is, its projects after it. `top` draws them for the bar along the top.
+    fn project_rows(&mut self, top: bool, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
         let active = self.active.map(|_| self.active_group(cx));
         let projects = self.projects(cx);
         let mut seen = HashSet::new();
         let mut rows: Vec<(Target, AnyElement)> = vec![];
+        let project = |this: &Self, q: &Option<String>, in_section: bool, cx: &mut Context<Self>| {
+            let is_active = active.as_ref() == Some(q);
+            let el = if top {
+                // Its place in the list, for ⌘1…⌘9 in its tooltip.
+                let n = projects.iter().position(|p| p == q).unwrap_or(usize::MAX);
+                this.project_chip(q, is_active, in_section, n, cx)
+            } else {
+                this.project_item(q, is_active, in_section, cx)
+            };
+            (Target::Project(q.clone()), el)
+        };
         for p in &projects {
             match self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s).cloned()) {
                 Some(section) => {
@@ -2507,20 +2441,25 @@ impl WorkspaceView {
                     }
                     let members: Vec<&Option<String>> = projects.iter().filter(|q| self.section_of(q).as_deref() == Some(&section.id)).collect();
                     let has_active = active.as_ref().is_some_and(|a| members.contains(&a));
-                    rows.push((Target::Section(section.id.clone()), self.section_header(&section, members.len(), has_active, cx)));
+                    let header = if top {
+                        self.section_chip(&section, members.len(), has_active, cx)
+                    } else {
+                        self.section_header(&section, members.len(), has_active, cx)
+                    };
+                    rows.push((Target::Section(section.id.clone()), header));
                     if !section.collapsed {
                         for q in members {
-                            rows.push((Target::Project(q.clone()), self.project_item(q, active.as_ref() == Some(q), true, cx)));
+                            rows.push(project(self, q, true, cx));
                         }
                     }
                 }
-                None => rows.push((Target::Project(p.clone()), self.project_item(p, active.as_ref() == Some(p), false, cx))),
+                None => rows.push(project(self, p, false, cx)),
             }
         }
         rows
     }
 
-    /// A section's heading in the "tabs" layout's list. A click shows or hides its projects.
+    /// A section's heading in the list on the left. A click shows or hides its projects.
     fn section_header(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let sid = section.id.clone();
@@ -2580,7 +2519,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// A project in the "tabs" layout's list: its name, how many terminals it has, and the folder,
+    /// A project in the list on the left: its name, how many terminals it has, and the folder,
     /// branch and running programs of the terminal it shows. Under a section it is indented.
     fn project_item(&self, project: &Option<String>, active: bool, in_section: bool, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
@@ -2681,7 +2620,178 @@ impl WorkspaceView {
         .into_any_element()
     }
 
-    /// The "tabs" layout's row above the terminal: the active project's terminals, and a button for
+    /// The projects along the top, when the settings put them there: one item per project in the
+    /// list's order (a section's name comes first and folds its projects away), then new project
+    /// and settings. It holds what the list on the left holds and drags the same way, across.
+    fn render_project_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (targets, items): (Vec<Target>, Vec<AnyElement>) = self.project_rows(true, cx).into_iter().unzip();
+        self.rail_rows = targets;
+        let end_mark = matches!(self.rail_drop, Some((Target::End, _)));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(40.))
+            .pl(px(6.))
+            .pr(px(8.))
+            .bg(c(theme::RAIL))
+            .border_b_1()
+            .border_color(c(theme::LINE))
+            .child(
+                div()
+                    .id("rail-list")
+                    .track_scroll(&self.rail_scroll)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    // Room for the mark before the first project while one is dragged.
+                    .px(px(3.))
+                    .overflow_x_scroll()
+                    .children(items)
+                    // Past the last project: a dragged project, section or tab goes to the end.
+                    .when(end_mark, |d| d.child(div().flex_none().w(px(2.)).h(px(20.)).rounded(px(1.)).bg(c(theme::AMBER))))
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(true, e, cx)))
+                    .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
+                        let at = this.rail_drop.take();
+                        this.drop_dragged(dragged.clone(), at, cx);
+                    })),
+            )
+            .child(self.new_project_button(cx))
+            .child(self.settings_button(cx))
+            .into_any_element()
+    }
+
+    /// A project in the bar along the top: its colour, name, how many terminals it has and what
+    /// runs in them; its folder and branch are in its tooltip. `n` is its place in the list (⌘1…⌘9).
+    fn project_chip(&self, project: &Option<String>, active: bool, in_section: bool, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let home = paths::home();
+        let show_program = cx.global::<Settings>().file.terminal_list.show_program;
+        let members = self.project_members(project, cx);
+        let Some(shown) = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx)) else { return div().into_any_element() };
+        let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
+        let key = project.clone().unwrap_or_else(|| "none".into());
+        let renaming = matches!((&self.rename, &group), (Some(Rename::Group(rid, _)), Some(g)) if *rid == g.id);
+        let label = self.project_name(project, cx);
+        let name: AnyElement = match (&self.rename, &group) {
+            (Some(Rename::Group(rid, input)), Some(g)) if *rid == g.id => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
+            _ => div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
+                .child(label.clone())
+                .into_any_element(),
+        };
+        let running: Vec<String> =
+            if show_program { members.iter().filter_map(|&i| self.terminals[i].read(cx).info.process.clone()).collect() } else { vec![] };
+        let tip = format!(
+            "{}{}{}",
+            paths::tildify(&shown.info.cwd, &home),
+            shown.info.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default(),
+            if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() }
+        );
+        let (click_project, click_gid) = (project.clone(), group.as_ref().map(|g| g.id.clone()));
+        let chip = div()
+            .id(SharedString::from(format!("project-{key}")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(7.))
+            .h(px(28.))
+            .max_w(px(260.))
+            .pl(px(10.))
+            .pr(px(3.))
+            .rounded(px(7.))
+            .when(active, |d| {
+                d.bg(c(theme::RAISED)).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER)))
+            })
+            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+            // A project filed under a section sits on a line that runs on from the section's name.
+            .when(in_section, |d| d.child(div().absolute().left(px(-2.)).right(px(-2.)).bottom(px(-5.)).h(px(2.)).bg(c(theme::LINE_STRONG))))
+            .when(!renaming, |d| d.on_drag(Dragged::Project(project.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
+            .tooltip(ui::tooltip(tip))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match &click_gid {
+                Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
+                _ => this.select_project(click_project.clone(), window, cx),
+            }))
+            .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
+            .child(name)
+            .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string()))
+            .when(!running.is_empty(), |d| {
+                d.child(div().flex_none().max_w(px(96.)).truncate().text_size(px(11.5)).text_color(self.project_hue(project)).child(running.join(", ")))
+            });
+        let weak = cx.entity().downgrade();
+        let (more_weak, more_project, menu_project) = (weak.clone(), project.clone(), project.clone());
+        drop_mark(chip, mark(&self.rail_drop, &Target::Project(project.clone())), true)
+            .child(
+                Button::new(SharedString::from(format!("project-more-{key}")))
+                    .icon(IconName::Ellipsis)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("More")
+                    .dropdown_menu(move |m, w, cx| project_menu(more_weak.clone(), more_project.clone(), m, w, cx)),
+            )
+            .context_menu(move |m, w, cx| project_menu(weak.clone(), menu_project.clone(), m, w, cx))
+            .into_any_element()
+    }
+
+    /// A section in the bar along the top: its name and how many projects it holds, before them.
+    /// A click shows or hides its projects.
+    fn section_chip(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let sid = section.id.clone();
+        let renaming = matches!(&self.rename, Some(Rename::Section(rid, _)) if *rid == sid);
+        let name: AnyElement = match &self.rename {
+            Some(Rename::Section(rid, input)) if *rid == sid => div().w(px(120.)).child(Input::new(input).xsmall()).into_any_element(),
+            _ => div().truncate().child(section.name.clone()).into_any_element(),
+        };
+        let (click_sid, menu_sid, label) = (sid.clone(), sid.clone(), section.name.clone());
+        let chip = div()
+            .id(SharedString::from(format!("section-{sid}")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .h(px(28.))
+            .max_w(px(200.))
+            .px(px(7.))
+            .rounded(px(6.))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            // A hidden section holding the active project shows where you are.
+            .when(has_active && section.collapsed, |d| {
+                d.bg(c(theme::RAISED))
+                    .text_color(c(theme::TEXT))
+                    .child(div().absolute().left(px(8.)).right(px(8.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER)))
+            })
+            // The line its projects sit on starts here.
+            .when(!section.collapsed, |d| d.child(div().absolute().left(px(4.)).right(px(-2.)).bottom(px(-5.)).h(px(2.)).bg(c(theme::LINE_STRONG))))
+            .tooltip(ui::tooltip(if section.collapsed { "Show this section's projects" } else { "Hide this section's projects" }))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.click_count() >= 2 {
+                    this.start_rename_section(&click_sid, window, cx);
+                } else {
+                    this.toggle_section(&click_sid, cx);
+                }
+            }))
+            .when(!renaming, |d| d.on_drag(Dragged::Section(sid.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
+            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if section.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
+            .child(div().min_w_0().child(name))
+            .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
+        drop_mark(chip, mark(&self.rail_drop, &Target::Section(sid)), true)
+            .context_menu(move |m, w, cx| section_menu(weak.clone(), menu_sid.clone(), m, w, cx))
+            .into_any_element()
+    }
+
+    /// The row above the terminal: the active project's terminals as tabs, and a button for
     /// another one.
     fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let members = if self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { vec![] };
@@ -2805,194 +2915,15 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn term_item(&self, ix: usize, group: Option<&Group>, cx: &mut Context<Self>) -> AnyElement {
-        let home = paths::home();
-        let weak = cx.entity().downgrade();
-        let list = cx.global::<Settings>().file.terminal_list.clone();
-        let t = self.terminals[ix].read(cx);
-        let id = t.state.id.clone();
-        let active = self.active == Some(ix);
-        let name: AnyElement = match &self.rename {
-            Some(Rename::Terminal(rid, input)) if *rid == t.state.id => Input::new(input).small().into_any_element(),
-            _ => div()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
-                .child(t.display_name())
-                .into_any_element(),
-        };
-        let tip = format!("{}{}", paths::tildify(&t.info.cwd, &home), if ix < 9 { format!("  (⌘{})", ix + 1) } else { String::new() });
-        // A coloured terminal's whole row is tinted; stronger on hover and when it is the active one.
-        let tint = t.state.color.as_deref().and_then(theme::tab_color);
-        let k = list.color_strength;
-        let (bg_idle, bg_hover, bg_active) = match tint {
-            Some(tk) => (Some(theme::ca(tk, k)), theme::ca(tk, (k * 1.45).min(1.)), theme::ca(tk, (k * 2.).min(1.))),
-            None => (None, c(theme::HOVER), c(theme::RAISED)),
-        };
-        let branch = t.info.branch.clone().filter(|_| list.show_branch);
-        let process = t.info.process.clone().filter(|_| list.show_program);
-        let hue = self.project_hue(&t.state.group);
-        let folder = list.show_folder.then(|| paths::abbreviate(&t.info.cwd, &home, 2));
-        let compact = folder.is_none() && branch.is_none() && process.is_none();
-        let meta = (branch.is_some() || process.is_some()).then(|| {
-            div()
-                .flex()
-                .gap(px(10.))
-                .mt(px(3.))
-                .text_size(px(11.5))
-                .text_color(c(theme::FAINT))
-                .min_w_0()
-                .when_some(branch, |d, b| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .min_w_0()
-                            .child(ui::icon("icons/git-branch.svg", 12.).text_color(c(theme::FAINT)))
-                            .child(div().truncate().child(b)),
-                    )
-                })
-                .when_some(process, |d, p| d.child(div().flex_none().text_color(hue).child(p)))
-        });
-        let guide = group.map(|g| g.color.as_deref().and_then(theme::tab_color).unwrap_or(theme::MUTED));
-        let (top, bar) = if compact { (5., 7.) } else { (7., 9.) };
-        let menu_id = id.clone();
-        let more_id = id.clone();
-        let more_weak = weak.clone();
-        let renaming = matches!(&self.rename, Some(Rename::Terminal(rid, _)) if *rid == id);
-        let label = t.display_name();
-        let row = div()
-            .id(SharedString::from(format!("term-item-{id}")))
-            .group("term-item")
-            .relative()
-            .px(px(13.))
-            .py(px(if compact { 6. } else { 8. }))
-            .pr(px(48.))
-            .mb(px(2.))
-            .rounded(px(7.))
-            .when(group.is_some(), |d| d.ml(px(12.)))
-            .when_some(guide, |d, tk| d.child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(theme::ca(tk, 0.55))))
-            .when_some(bg_idle.filter(|_| !active), |d, bg| d.bg(bg))
-            .when(active, |d| d.bg(bg_active).child(div().absolute().left_0().top(px(bar)).bottom(px(bar)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER))))
-            .when(!active, |d| d.hover(move |s| s.bg(bg_hover)))
-            .tooltip(ui::tooltip(tip))
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                if e.click_count() >= 2 {
-                    this.start_rename_terminal(ix, window, cx);
-                } else {
-                    this.activate(ix, window, cx);
-                }
-            }))
-            .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .child(name)
-            .children(folder.map(|f| div().mt(px(1.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
-            .children(meta);
-        drop_mark(row, mark(&self.rail_drop, &Target::Term(id.clone())), false)
-            .child(
-                div()
-                    .id(SharedString::from(format!("term-close-{id}")))
-                    .absolute()
-                    .top(px(top))
-                    .right(px(27.))
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .invisible()
-                    .group_hover("term-item", |s| s.visible())
-                    .hover(|s| s.bg(c(theme::LINE_STRONG)))
-                    .tooltip(ui::tooltip("Close terminal"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_terminal(ix, window, cx);
-                    }))
-                    .child(ui::icon("icons/close.svg", 14.)),
-            )
-            .child(
-                div().absolute().top(px(top - 1.)).right(px(5.)).child(
-                    Button::new(SharedString::from(format!("term-more-{id}")))
-                        .icon(IconName::Ellipsis)
-                        .ghost()
-                        .xsmall()
-                        .tooltip("More")
-                        .dropdown_menu(move |m, w, cx| terminal_menu(more_weak.clone(), more_id.clone(), m, w, cx)),
-                ),
-            )
-            .context_menu(move |m, w, cx| terminal_menu(weak.clone(), menu_id.clone(), m, w, cx))
-            .into_any_element()
-    }
-
-    fn group_header(&self, group: &Group, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.entity().downgrade();
-        let gid = group.id.clone();
-        let dot = group.color.as_deref().and_then(theme::tab_color).unwrap_or(theme::MUTED);
-        let name: AnyElement = match &self.rename {
-            Some(Rename::Group(rid, input)) if *rid == group.id => Input::new(input).small().into_any_element(),
-            _ => div().truncate().font_weight(FontWeight::SEMIBOLD).child(group.name.clone()).into_any_element(),
-        };
-        let click_gid = gid.clone();
-        let menu_gid = gid.clone();
-        let more_gid = gid.clone();
-        let more_weak = weak.clone();
-        let renaming = matches!(&self.rename, Some(Rename::Group(rid, _)) if *rid == gid);
-        let label = group.name.clone();
-        let header = div()
-            .id(SharedString::from(format!("group-{gid}")))
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .h(px(30.))
-            .mt(px(4.))
-            .mb(px(2.))
-            .pl(px(8.))
-            .pr(px(32.))
-            .rounded(px(7.))
-            .text_size(px(12.5))
-            .hover(|s| s.bg(c(theme::HOVER)))
-            // A collapsed group holding the active terminal shows where you are.
-            .when(has_active && group.collapsed, |d| {
-                d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(7.)).bottom(px(7.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
-            })
-            .tooltip(ui::tooltip(if group.collapsed { "Show this group's terminals" } else { "Hide this group's terminals" }))
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                if e.click_count() >= 2 {
-                    this.start_rename_group(&click_gid, window, cx);
-                } else {
-                    this.toggle_group(&click_gid, cx);
-                }
-            }))
-            .when(!renaming, |d| d.on_drag(Dragged::Project(Some(gid.clone())), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if group.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
-            .child(div().size(px(9.)).flex_none().rounded_full().bg(c(dot)))
-            .child(div().flex_1().min_w_0().child(name))
-            .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(count.to_string()));
-        drop_mark(header, mark(&self.rail_drop, &Target::Group(gid.clone())), false)
-            .child(
-                div().absolute().top(px(4.)).right(px(5.)).child(
-                    Button::new(SharedString::from(format!("group-more-{gid}")))
-                        .icon(IconName::Ellipsis)
-                        .ghost()
-                        .xsmall()
-                        .tooltip("More")
-                        .dropdown_menu(move |m, w, cx| group_menu(more_weak.clone(), more_gid.clone(), m, w, cx)),
-                ),
-            )
-            .context_menu(move |m, w, cx| group_menu(weak.clone(), menu_gid.clone(), m, w, cx))
-            .into_any_element()
-    }
-
-    fn start_drag(&mut self, kind: &'static str, e: &MouseDownEvent, window: &Window) {
+    fn start_drag(&mut self, kind: &'static str, e: &MouseDownEvent, window: &Window, cx: &App) {
         let x = f32::from(e.position.x);
+        let rail = self.rail_width(cx);
         let l = &self.ws.layout;
         self.drag = Some(match kind {
             "rail" => Drag::Rail { x0: x, w0: l.rail_width },
             "panel" => Drag::Panel { x0: x, w0: l.panel_width },
             _ => {
-                let used = l.rail_width + if l.panel.is_some() { l.panel_width + 5. } else { 0. } + 10.;
+                let used = rail + if l.panel.is_some() { l.panel_width + 5. } else { 0. } + 10.;
                 Drag::Editor { x0: x, f0: l.editor_fraction, total: (f32::from(window.viewport_size().width) - used).max(300.) }
             }
         });
@@ -3044,16 +2975,18 @@ impl Render for WorkspaceView {
                 })))
                 .into_any_element(),
         };
-        let terminal = if self.tabs_layout(cx) {
-            div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element()
-        } else {
-            terminal
-        };
+        let terminal = div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element();
         let editor = self.pane.editor.clone();
         let has_editor = !editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(cx);
+        // The projects: a list on the left (perhaps collapsed to squares) or a bar along the top.
+        let top = self.projects_on_top(cx);
         let collapsed = self.ws.layout.rail_collapsed;
-        let rail = if collapsed { self.render_rail_collapsed(cx) } else { self.render_rail(cx) };
+        let (rail, project_bar) = match (top, collapsed) {
+            (true, _) => (None, Some(self.render_project_bar(cx))),
+            (false, true) => (Some(self.render_rail_collapsed(cx)), None),
+            (false, false) => (Some(self.render_rail(cx)), None),
+        };
         let notice = self.render_notice(cx);
         let palette = self.palette.as_ref().map(|p| {
             div()
@@ -3131,20 +3064,20 @@ impl Render for WorkspaceView {
             .child(titlebar)
             .when_some(self.settings_page.clone().filter(|_| self.settings_open), |d, page| d.child(div().flex_1().min_h_0().child(page)))
             .when(!self.settings_open, |d| {
-                d.child(
+                d.children(project_bar).child(
                     div()
                         .flex()
                         .flex_1()
                         .min_h_0()
-                        .child(rail)
+                        .children(rail)
                         // The collapsed list has one width; only the full list can be resized.
-                        .when(!collapsed, |d| {
+                        .when(!top && !collapsed, |d| {
                             d.child(
                                 ui::splitter("split-rail")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("rail", e, window, cx))),
                             )
                         })
-                        .when(collapsed, |d| d.child(div().w(px(1.)).h_full().flex_none().bg(c(theme::LINE))))
+                        .when(!top && collapsed, |d| d.child(div().w(px(1.)).h_full().flex_none().bg(c(theme::LINE))))
                         .when(panel.is_some(), |d| {
                             d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match panel {
                                 Some(Panel::Git) => self.pane.git.clone().into_any_element(),
@@ -3152,13 +3085,13 @@ impl Render for WorkspaceView {
                             }))
                             .child(
                                 ui::splitter("split-panel")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("panel", e, window))),
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("panel", e, window, cx))),
                             )
                         })
                         .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
                             d.child(
                                 ui::splitter("split-editor")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("editor", e, window))),
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx))),
                             )
                             .child(
                                 div()
@@ -3242,12 +3175,9 @@ fn color_items(mut menu: PopupMenu, current: Option<String>, pick: PickColor) ->
     menu
 }
 
-/// The terminal list's settings button: list or tabs, what each row shows, the theme, and the
-/// settings file.
+/// A tab's menu: rename, copy its path, colour it, and move it to another project.
 fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
-    // In the "tabs" layout a group is a project in the list on the left.
-    let tabs = cx.global::<Settings>().file.terminal_list.layout == ListLayout::Tabs;
     let (color, group, groups, project_grouped) = {
         let v = view.read(cx);
         let Some(ix) = v.term_ix(&id, cx) else { return menu };
@@ -3273,11 +3203,10 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
 
     if !project_grouped {
         let i = id.clone();
-        let label = if tabs { "Make this folder's terminals a project" } else { "Group this project's terminals" };
-        menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.group_project(&i, cx))));
+        menu = menu.item(PopupMenuItem::new("Make this folder's terminals a project").on_click(on_ws(&ws, move |v, _, cx| v.group_project(&i, cx))));
     }
     let (w, i, current) = (ws.clone(), id.clone(), group.clone());
-    menu = menu.submenu(if tabs { "Move to project" } else { "Move to group" }, window, cx, move |mut m, _, _| {
+    menu = menu.submenu("Move to project", window, cx, move |mut m, _, _| {
         for (gid, name, color) in groups.iter().filter(|(gid, ..)| Some(gid) != current.as_ref()) {
             let (gid, name, color) = (gid.clone(), name.clone(), color.clone());
             let i = i.clone();
@@ -3290,19 +3219,18 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
             m = m.separator();
         }
         let i = i.clone();
-        m.item(PopupMenuItem::new(if tabs { "New project…" } else { "New group…" }).on_click(on_ws(&w, move |v, _, cx| v.move_to_new_group(&i, cx))))
+        m.item(PopupMenuItem::new("New project…").on_click(on_ws(&w, move |v, _, cx| v.move_to_new_group(&i, cx))))
     });
     if group.is_some() {
         let i = id.clone();
-        let label = if tabs { "Remove from project" } else { "Remove from group" };
-        menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.move_to_group(&i, None, cx))));
+        menu = menu.item(PopupMenuItem::new("Remove from project").on_click(on_ws(&ws, move |v, _, cx| v.move_to_group(&i, None, cx))));
     }
     let i = id.clone();
     menu.separator().item(PopupMenuItem::new("Close terminal").on_click(on_ws(&ws, move |v, _, cx| v.close_terminal_by_id(&i, cx))))
 }
 
-/// A project's menu in the "tabs" layout: a group's, or for the terminals in no group the same
-/// items (renaming or colouring them makes them a group).
+/// A project's menu: a group's, or for the terminals in no group the same items (renaming or
+/// colouring them makes them a group).
 fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     if let Some(gid) = project {
         return group_menu(ws, gid, menu, window, cx);
@@ -3324,42 +3252,27 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
 
 fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
-    let Some((color, collapsed, count)) = ({
+    let Some((color, count)) = ({
         let v = view.read(cx);
-        v.ws.groups.iter().find(|g| g.id == gid).map(|g| (g.color.clone(), g.collapsed, v.group_members(&gid, cx).len()))
+        v.ws.groups.iter().find(|g| g.id == gid).map(|g| (g.color.clone(), v.group_members(&gid, cx).len()))
     }) else {
         return menu;
     };
-    let tabs = cx.global::<Settings>().file.terminal_list.layout == ListLayout::Tabs;
     let g = gid.clone();
-    let mut menu = menu.item(PopupMenuItem::new(if tabs { "Rename project…" } else { "Rename group…" }).on_click(on_ws(&ws, move |v, _, cx| {
+    let mut menu = menu.item(PopupMenuItem::new("Rename project…").on_click(on_ws(&ws, move |v, _, cx| {
         let g = g.clone();
         v.later(cx, move |v, window, cx| v.start_rename_group(&g, window, cx));
     })));
-    if tabs {
-        let g = gid.clone();
-        menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_project_path(&Some(g.clone()), cx))));
-    }
+    let g = gid.clone();
+    menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_project_path(&Some(g.clone()), cx))));
     let (w, g) = (ws.clone(), gid.clone());
     let pick: PickColor = Rc::new(move |color, _, cx| {
         let _ = w.update(cx, |v, cx| v.set_group_color(&g, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
-    if tabs {
-        menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
-    }
+    menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
     let g = gid.clone();
-    let label = if tabs { "New terminal" } else { "New terminal in group" };
-    menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx))));
-    if !tabs {
-        let g = gid.clone();
-        menu = menu
-            .item(PopupMenuItem::new(if collapsed { "Show terminals" } else { "Hide terminals" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_group(&g, cx))));
-        let g = gid.clone();
-        menu = menu.separator().item(PopupMenuItem::new("Ungroup").on_click(on_ws(&ws, move |v, _, cx| v.ungroup(&g, cx))));
-    } else {
-        menu = menu.separator();
-    }
+    menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx)))).separator();
     let g = gid.clone();
     let label = if count == 1 { "Close terminal".to_string() } else { format!("Close {count} terminals") };
     menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| {

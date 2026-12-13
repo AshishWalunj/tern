@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::settings::{self, ListLayout, Settings, ThemeChoice};
+use crate::settings::{self, ProjectList, Settings, ThemeChoice};
 use crate::store::{Put, Store, Workspace, now_ms};
 use crate::welcome::WelcomeView;
 use crate::workspace::WorkspaceView;
@@ -248,7 +248,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", NoAction, Some("Terminal")),
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
     ];
-    // ⌘1…⌘9: projects in the list on the left; ⌥⌘1…⌥⌘9: the project's tabs (the list layout: terminals).
+    // ⌘1…⌘9: projects, in the order of their list; ⌥⌘1…⌥⌘9: the shown project's tabs.
     let projects = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
     let tabs = ["cmd-alt-1", "cmd-alt-2", "cmd-alt-3", "cmd-alt-4", "cmd-alt-5", "cmd-alt-6", "cmd-alt-7", "cmd-alt-8", "cmd-alt-9"];
     for (i, (project, tab)) in projects.into_iter().zip(tabs).enumerate() {
@@ -277,9 +277,9 @@ pub fn set_menus(cx: &mut App) {
         detail_item("Branch", "branch", list.show_branch),
         detail_item("Running program", "program", list.show_program),
     ];
-    let layout_item =
-        |name: &str, value: &str, layout: ListLayout| MenuItem::action(name.to_string(), SetListLayout { layout: value.into() }).checked(list.layout == layout);
-    let layouts = vec![layout_item("List on the left", "list", ListLayout::List), layout_item("Tabs on top", "tabs", ListLayout::Tabs)];
+    let place_item =
+        |name: &str, value: &str, at: ProjectList| MenuItem::action(name.to_string(), SetProjectList { at: value.into() }).checked(list.projects == at);
+    let places = vec![place_item("On the left", "left", ProjectList::Left), place_item("On top", "top", ProjectList::Top)];
     let view = vec![
         MenuItem::action("Command palette…", CommandPalette),
         MenuItem::action("Go to file or terminal…", QuickOpen),
@@ -298,8 +298,8 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("Default text size", FontReset),
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Theme").items(themes)),
-        MenuItem::submenu(Menu::new("Show terminals as").items(layouts)),
-        MenuItem::submenu(Menu::new("Terminal list shows").items(details)),
+        MenuItem::submenu(Menu::new("Show projects").items(places)),
+        MenuItem::submenu(Menu::new("Each project shows").items(details)),
     ];
     cx.set_menus([
         Menu::new("Tern").items([
@@ -359,7 +359,7 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &CheckForUpdates, cx| check_for_updates(cx));
     cx.on_action(|a: &SetTheme, cx| set_theme(&a.theme, cx));
     cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
-    cx.on_action(|a: &SetListLayout, cx| set_list_layout(&a.layout, cx));
+    cx.on_action(|a: &SetProjectList, cx| set_project_list(&a.at, cx));
 }
 
 /// Check for a new version now, and show the Settings page's Updates section, which says how it went.
@@ -419,7 +419,7 @@ pub fn toggle_list_detail(detail: &str, cx: &mut App) {
     });
 }
 
-pub fn set_list_layout(name: &str, cx: &mut App) {
-    let layout = if name == "tabs" { ListLayout::Tabs } else { ListLayout::List };
-    settings::update(cx, |f| f.terminal_list.layout = layout);
+pub fn set_project_list(at: &str, cx: &mut App) {
+    let at = if at == "top" { ProjectList::Top } else { ProjectList::Left };
+    settings::update(cx, |f| f.terminal_list.projects = at);
 }

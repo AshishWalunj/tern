@@ -27,9 +27,10 @@ fs.writeFileSync(path.join(proj, 'src/main.rs'), 'fn main(){let x=1;println!("{}
 fs.writeFileSync(path.join(proj, 'README.md'), '# Demo\n');
 fs.writeFileSync(path.join(proj, 'notes.xyz'), 'not a known type\n');
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
-// Two terminals in no group: in the list layout, each is a project of its own for ⌘1…⌘9.
-const terms = [{ id: 't1', cwd: proj }, { id: 't2', cwd: logs, title: 'logs' }];
-fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'palette', folder: proj, terminals: terms, activeTerminalId: 't1', openFiles: [], layout }] }));
+// Two projects for ⌘1…⌘9: the terminals in no group (two tabs, for ⌥⌘1…⌥⌘9), and logs.
+const terms = [{ id: 't1', cwd: proj }, { id: 't3', cwd: proj }, { id: 't2', cwd: logs, title: 'logs', group: 'g1' }];
+const groups = [{ id: 'g1', name: 'logs' }];
+fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'palette', folder: proj, terminals: terms, groups, activeTerminalId: 't1', openFiles: [], layout }] }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -70,7 +71,7 @@ try {
   const active = (s) => s.terminals.find((t) => t.active)?.id ?? s.terminals.findIndex((t) => t.active);
   const query = (q) => send({ cmd: 'palette', op: 'query', value: q });
 
-  await waitFor((s) => s.terminals.length === 2 && s.terminals[0].screen.trim().length > 0, 8000);
+  await waitFor((s) => s.terminals.length === 3 && s.terminals[0].screen.trim().length > 0, 8000);
   await send({ cmd: 'action', name: 'focus_terminal' });
   await sleep(300);
 
@@ -143,7 +144,7 @@ try {
   s = await waitFor((s) => !s.palette);
   check(!s.palette, 'a click outside closes the palette');
 
-  // ⌘1…⌘9: projects in the list order; ⌥⌘1…⌥⌘9: terminals.
+  // ⌘1…⌘9: projects in the list order; ⌥⌘1…⌥⌘9: the shown project's tabs.
   await key('1', 'cmd');
   s = await waitFor((s) => active(s) === 't1');
   check(active(s) === 't1', `⌘1 shows the first project (${active(s)})`);
@@ -153,9 +154,13 @@ try {
   await key('9', 'cmd');
   s = await state();
   check(active(s) === 't2', '⌘9 with no ninth project does nothing');
+  await key('1', 'cmd');
+  await key('2', 'cmd-alt');
+  s = await waitFor((s) => active(s) === 't3');
+  check(active(s) === 't3', `⌥⌘2 shows the project's second tab (${active(s)})`);
   await key('1', 'cmd-alt');
   s = await waitFor((s) => active(s) === 't1');
-  check(active(s) === 't1', `⌥⌘1 shows the first terminal (${active(s)})`);
+  check(active(s) === 't1', `⌥⌘1 its first (${active(s)})`);
 
   await send({ cmd: 'quit' });
   close();

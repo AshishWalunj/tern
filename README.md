@@ -65,33 +65,32 @@ their history. How both comparisons were measured, and how to run them yourself,
 
 ### Terminals
 
-- **Several terminals, each in its own folder.** The list on the left shows each one's project, folder, git branch
-  and running program. The folder follows `cd`; the project, and the branch shown, stay the ones the terminal was
-  opened in.
-  **Settings** (⌘, or the gear under the list) hides the lines you don't need, down to names only.
-- **A list, or projects and tabs.** By default every terminal is in the list on the left. Choose **Tabs on top**
-  (**Settings → Terminal list**, or **View → Show terminals as**) and the list shows your projects instead,
-  with the selected project's terminals as tabs above the terminal. ⌘N adds a folder as a project, ⌘T adds a tab
-  to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs. Right-click a project (or its **⋯**) to
-  rename or colour it, copy its folder's path, add a terminal to it, file it under a section, or close its terminals.
+- **Projects, and their terminals as tabs.** The list on the left shows your projects, each with its folder, git
+  branch and running programs; the shown project's terminals are tabs above the terminal. A terminal's folder
+  follows `cd`; its project, and the branch shown, stay the ones it was opened in. ⌘N adds a folder as a project,
+  ⌘T adds a tab to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs.
+  Right-click a project (or its **⋯**) to rename or colour it, copy its folder's path, add a terminal to it, file it
+  under a section, or close its terminals. **Settings** (⌘, or the gear under the list) hides the lines you don't
+  need, down to names only.
+- **Projects on the left or on top.** Choose **On top** (**Settings → Projects**, or **View → Show projects**) and
+  the projects move to a bar across the window under the title bar, above the tabs, the panels and the editor.
+  Everything works there as in the list: sections, renaming, colours, the menus and dragging.
 - **Collapse the list to squares** with the button at the left of the title bar, ⌃⌘S or **View → Sidebar**. Each
-  project (or, in the list layout, each group and each terminal in no group) becomes a square with its initials in
-  its colour, and the terminals take the room. Click a square to switch to it; the shown one is filled, and a
+  project becomes a square with its initials in its colour, and the terminals take the room. Click a square to switch to it; the shown one is filled, and a
   number says how many terminals a project has. The same keys expand it again. Each workspace remembers it.
 - **Drag to sort and group.** Drag projects up and down the list, and tabs along the tab bar. Sections are named
   headings that hold projects ("Move to section → New section…" in a project's menu): drop a project on a section to
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
   projects. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
-  project of its own. With the list layout, drag terminals and groups the same way.
+  project of its own. With the projects on top, drag them across the bar the same way.
 - **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
   A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
   list keeps its own colour.
 - **Each project keeps its own files and panels.** Open files, whether Files or Git is open, the file search and the
   commit message belong to the project: switching projects swaps them, and they come back with the project.
-- **Groups and colours.** "Group this project's terminals" puts all terminals of a git project under one header.
-  Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it (its whole row is
-  tinted), move it to a group or close it.
+- **Tab menus and colours.** Every tab has a menu (a right-click) to rename it, copy its path, colour it (the tab is
+  tinted), make its folder's terminals a project, move it to another project or close it.
 - **Workspaces that save themselves.** Terminals, folders, names, groups, sections, their order, open files and layout come back when you
   reopen Tern; older workspaces are a click away in **File → Open recent**.
 - **Tab completion and path suggestions.** Tab completes as your shell does. While you type an argument at the
@@ -165,15 +164,14 @@ their history. How both comparisons were measured, and how to run them yourself,
   wheel. Hold Shift to select with Tern instead.
 - **Hand files to an agent by dragging them**: drop a screenshot on Claude Code to attach it.
 - **Background agents cost almost nothing**: terminals you aren't looking at keep running but aren't drawn.
-- **See what each terminal is running** at a glance in the list.
+- **See what each project is running** at a glance in the list and on its tabs.
 
 ### Themes and settings
 
-- **A Settings page** (⌘, or the gear under the terminal list) that takes the place of the terminals, with its
-  sections listed on the left: theme, terminal font and text size, how terminals are laid out and what the list
-  shows. Esc or **Back to terminals** returns.
+- **A Settings page** (⌘, or the gear under the project list) that takes the place of the terminals, with its
+  sections listed on the left: theme, terminal font and text size, where the projects go and what the list shows. Esc or **Back to terminals** returns.
 - **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
-- **One settings file** for the theme, the terminal font, what the terminal list shows and any colour you want to
+- **One settings file** for the theme, the terminal font, where the projects go and any colour you want to
   change. See [Settings](#settings).
 - **Updates in the app.** Tern looks for a new release a few seconds after it starts and every six hours. When there
   is one, a card next to the settings button offers it (and the button gets a dot): **Update** downloads it, checks it
@@ -245,17 +243,17 @@ without warnings.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘T | New terminal, in the current terminal's folder and group (with tabs: a new tab in the project) |
+| ⌘T | New tab in the project you're in, in the current terminal's folder |
 | ⇧⌘T | New terminal in a folder you choose |
-| ⌘N | Add a folder as a project (a new group; with tabs, a new project in the list) |
-| ⌘1 … ⌘9 | Show the project at that place in the list on the left (in the list layout, a terminal in no group counts as a project) |
-| ⌥⌘1 … ⌥⌘9, ⇧⌘[ / ⇧⌘] | Switch terminals (with tabs: the project's tabs) |
+| ⌘N | Add a folder as a project |
+| ⌘1 … ⌘9 | Show the project at that place in the project list |
+| ⌥⌘1 … ⌥⌘9, ⇧⌘[ / ⇧⌘] | Switch between the project's tabs |
 | ⇧⌘P | Command palette |
 | ⌘P | Go to a file or a terminal by name |
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
 | Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |
-| ⌃⌘S | Collapse the list on the left to project squares, or expand it |
+| ⌃⌘S | Collapse the project list on the left to squares, or expand it |
 | ⌘B | Files |
 | ⇧⌘G | Git |
 | ⌘O | Open a folder as a new workspace |
@@ -280,7 +278,7 @@ current value, so the file always shows what you can set.
   "fontFamily": "auto",
   "fontSize": 13,
   "terminalList": {
-    "layout": "list",
+    "projects": "left",
     "showFolder": true,
     "showBranch": true,
     "showProgram": true,
@@ -299,7 +297,7 @@ current value, so the file always shows what you can set.
 | `theme` | `"dark"`, `"light"` or `"system"` (follows macOS) |
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
-| `terminalList` | `layout`: `"list"` (every terminal in the list on the left) or `"tabs"` (projects on the left, their terminals as tabs on top). Also which lines each row shows under its name, and how strongly a terminal's colour tints its row (0–1) |
+| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1) |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 | `checkForUpdates` | `true` to look for a new release when Tern starts and every six hours (updating always waits for you), `false` to check only when asked |
 

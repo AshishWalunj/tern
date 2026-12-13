@@ -188,12 +188,31 @@ Scope rule: few features. A new feature has to serve one of the four above.
     trailer or "Generated with" line from every commit; `scripts/check-commits.mjs` refuses them in a pull request's
     commits, authors and description. The commits already on `main` were left as they are: rewriting them would
     change every hash and the release tags.
+29. **Terminals are always tabs; projects go on the left or on top** (2026-12-13, issue #19). Reported: the
+    **Show terminals as** setting (list on the left, the default, or tabs on top) was really about where the
+    projects go, and the list of terminals mixed switching projects with switching terminals. The setting and the
+    list of terminals are gone: a project's terminals are always tabs on top, and **Show projects** (Settings →
+    Projects, View → Show projects, `terminalList.projects`) puts the projects in the list on the left, as before,
+    or in a bar across the window under the title bar. The bar holds what the list holds: sections (a section's
+    name before its projects, folding them away when clicked), renaming, colours, the menus, and dragging projects,
+    sections and tabs across it. With the projects on top there is nothing for ⌃⌘S to collapse, and a new version
+    shows as the dot on the bar's settings button rather than the list's card. Groups lost what only the list of
+    terminals used (folding a group, Ungroup); "Remove from project" does what Ungroup did for a project's last
+    terminal. Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, `main` twice, this change four
+    times with the projects on the left and three times on top): idle 84 MB in every run, 0.4–0.5% CPU before and
+    0–0.5% after; every project open 79–116 MB before, 90–114 MB (left) and 80–118 MB (top) after, 0–0.1% CPU in
+    all; four hidden projects printing 0.6–0.7% before and 0.3–0.7% after; the burst 0.92–1.16 s before and
+    0.84–1.22 s after; settled 112–136 MB in all. One run on top read a 5-second jump to about 210 MB and 3.2% CPU
+    while idle, and one run of `main` a 2-second jump to 182 MB: the jumps described under item 27, not seen again
+    in the other runs. Release binary 20 KB smaller.
 
 ## Decisions and why
 
 | Decision | Why |
 | --- | --- |
 | Rust + GPUI instead of Electron | One process drawn on the GPU, no bundled browser; GPUI and alacritty_terminal both run on Windows. |
+| Terminals are always tabs; the one layout setting says where the projects go (left or top) | "Show terminals as" mixed two jobs in one list: switching projects and switching terminals. The list of terminals was the default but not how Tern is meant to be used, and keeping it doubled the drawing, dragging and menu code (issue #19). |
+| The project setting stays under `terminalList` in `settings.json` | Renaming the key would reset everyone's folder, branch, program and tint choices. An old `"layout"` in it is ignored and dropped the next time the file is written, so older files open with no error. |
 | alacritty_terminal as the terminal engine | A proven engine; hidden terminals keep their output but are not drawn. |
 | The issue and branch rules run in GitHub Actions, the benchmark in CircleCI | The rules read pull request details: GitHub Actions sees them for pull requests from forks, free on a public repository, while CircleCI builds forks only under its older OAuth integration (the organization uses its GitHub App, so a maintainer pushes a fork's branch here to benchmark it). The benchmark needs a steady Mac: CircleCI's M4 Pro is the chip the README's numbers come from. |
 | `pull_request` for the rules, not `pull_request_target` | `pull_request_target` would run the check as it is on `main`, so a pull request couldn't change it, but GitHub blocks it in public repositories by default (the first run ended in `startup_failure`, issue #17) and recommends `pull_request` for a workflow without secrets. A change to the check now shows in the pull request's diff instead. |

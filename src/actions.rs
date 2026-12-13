@@ -68,17 +68,16 @@ pub struct SetTheme {
     pub theme: String,
 }
 
-/// Show or hide a line in the terminal list: "folder", "branch" or "program".
+/// Show or hide a line in the project list: "folder", "branch" or "program".
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace = tern)]
 pub struct ToggleListDetail {
     pub detail: String,
 }
 
-/// How terminals are shown: "list" (all in the list on the left) or "tabs" (projects on the left,
-/// the selected project's terminals as tabs on top).
+/// Where the projects go: "left" (a list on the left) or "top" (a bar under the title bar).
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace = tern)]
-pub struct SetListLayout {
-    pub layout: String,
+pub struct SetProjectList {
+    pub at: String,
 }

@@ -2,8 +2,8 @@
 // (TERN_TEST=1), in the cases that need a restart or a change of groups: every project's files and panel come
 // back after a restart; a state.json from before projects kept their own gives them to the project shown; a
 // window whose last terminal was closed keeps its file, with a terminal opened in it again and over a restart;
-// and in the "list" layout a terminal made a group, groups ungrouped into one, a terminal leaving a project that
-// lives on, and a project closed with an unsaved file.
+// and a terminal made a project, projects emptied into the terminals in no group, a terminal leaving a project
+// that lives on, and a project closed with an unsaved file.
 // Build first: cargo build --features test-support   Usage: node tests/panes.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -45,7 +45,7 @@ async function launch(ud) {
   const quit = async () => { await sleep(700); await send({ cmd: 'quit' }); await sleep(600); child.kill(); try { fs.rmSync(path.join(ud, 'tern.sock')); } catch {} };
   return { send, state, waitFor, quit };
 }
-const setup = (name, ws, settings = { terminalList: { layout: 'tabs' } }) => {
+const setup = (name, ws, settings = {}) => {
   const ud = path.join(work, name);
   fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name, layout, openFiles: [], ...ws }] }));
@@ -128,10 +128,10 @@ try {
     await t.quit();
   }
 
-  // The list layout: a terminal made a group, groups ungrouped, a terminal leaving its project, a project closed.
+  // A terminal made a project, projects emptied, a terminal leaving its project, a project closed.
   {
     const ud = setup('s6', { folder: A, activeTerminalId: 'a', terminals: [{ id: 'a', cwd: A }, { id: 'b', cwd: B, group: 'gB' }, { id: 'c', cwd: C, group: 'gC' }],
-      groups: [{ id: 'gB', name: 'B' }, { id: 'gC', name: 'C' }] }, { terminalList: { layout: 'list' } });
+      groups: [{ id: 'gB', name: 'B' }, { id: 'gC', name: 'C' }] });
     const t = await launch(ud);
     let s = await t.waitFor((s) => s.terminals.length === 3);
     const ix = (s, id) => s.terminals.findIndex((x) => x.id === id);
@@ -139,33 +139,34 @@ try {
     await t.send({ cmd: 'open', path: path.join(A, 'a.md') });
     await t.send({ cmd: 'action', name: 'toggle_files' });
     s = await t.waitFor((s) => s.tabs.includes('a.md') && s.panel === 'files');
-    // The only terminal in no group starts a group: its files and panel go with it.
+    // The only terminal in no group starts a project: its files and panel go with it.
     await t.send({ cmd: 'tab', op: 'new_group', index: ix(s, 'a') });
     s = await t.waitFor((s) => s.terminals.find((x) => x.id === 'a')?.group && s.renaming === 'group');
     await t.send({ cmd: 'key', key: 'enter' });
     s = await t.waitFor((s) => s.renaming === '');
-    check(JSON.stringify(s.tabs) === '["a.md"]' && s.panel === 'files' && s.panes === 1, `a terminal made a group keeps its files and panel (${JSON.stringify(s.tabs)} ${s.panel} ${s.panes} panes)`);
+    check(JSON.stringify(s.tabs) === '["a.md"]' && s.panel === 'files' && s.panes === 1, `a terminal made a project keeps its files and panel (${JSON.stringify(s.tabs)} ${s.panel} ${s.panes} panes)`);
     // B gets a file of its own.
     s = await act('b');
     check(s.tabs.length === 0 && s.panel === null, `B has nothing of A's (${JSON.stringify(s.tabs)} ${s.panel})`);
     await t.send({ cmd: 'open', path: path.join(B, 'b.md') });
     s = await t.waitFor((s) => s.tabs.includes('b.md'));
-    // A is ungrouped, then B too: both are the terminals in no group now, with the files of both.
+    // A leaves its project, then B too ("Remove from project"): both are the terminals in no group now, with the
+    // files of both.
     s = await act('a');
-    await t.send({ cmd: 'tab', op: 'ungroup', index: ix(s, 'a') });
+    await t.send({ cmd: 'tab', op: 'move', index: ix(s, 'a'), value: null });
     s = await t.waitFor((s) => s.terminals.find((x) => x.id === 'a')?.group === null);
     await sleep(300);
     s = await t.state();
-    check(JSON.stringify(s.tabs) === '["a.md"]' && s.panel === 'files', `ungrouped, a project keeps its files (${JSON.stringify(s.tabs)} ${s.panel})`);
-    await t.send({ cmd: 'tab', op: 'ungroup', index: ix(s, 'b') });
+    check(JSON.stringify(s.tabs) === '["a.md"]' && s.panel === 'files', `out of its project, a terminal keeps the project's files (${JSON.stringify(s.tabs)} ${s.panel})`);
+    await t.send({ cmd: 'tab', op: 'move', index: ix(s, 'b'), value: null });
     s = await t.waitFor((s) => s.terminals.find((x) => x.id === 'b')?.group === null && s.tabs.length === 2);
-    check(JSON.stringify(s.tabs) === '["a.md","b.md"]' && s.panes === 1, `a second project ungrouped joins it, files and all (${JSON.stringify(s.tabs)} ${s.panes} panes)`);
-    // "Group this project's terminals" on A takes A out of the terminals in no group, where B stays.
+    check(JSON.stringify(s.tabs) === '["a.md","b.md"]' && s.panes === 1, `a second project emptied joins it, files and all (${JSON.stringify(s.tabs)} ${s.panes} panes)`);
+    // "Make this folder's terminals a project" on A takes A out of the terminals in no group, where B stays.
     await t.send({ cmd: 'tab', op: 'group_project', index: ix(s, 'a') });
     s = await t.waitFor((s) => s.terminals.find((x) => x.id === 'a')?.group);
     await sleep(300);
     s = await t.state();
-    check(s.terminals.find((x) => x.id === 'b').group === null, 'grouping A leaves B in no group');
+    check(s.terminals.find((x) => x.id === 'b').group === null, 'making A a project leaves B in no group');
     // a is active and now in a new group, alone: the no-group project (b) still exists, so the files stay with it.
     check(s.tabs.length === 0 && s.panes === 2, `a terminal leaving a project that lives on takes none of its files (${JSON.stringify(s.tabs)} ${s.panes} panes)`);
     s = await act('b');

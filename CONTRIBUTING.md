@@ -74,7 +74,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | Path | What it does |
 | --- | --- |
 | `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows, menus and keyboard shortcuts |
-| `src/workspace.rs` | A window: the terminal list or projects and tabs, groups and sections, dragging, panels, editor area, saving |
+| `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
