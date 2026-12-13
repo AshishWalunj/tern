@@ -423,3 +423,14 @@ pub fn set_project_list(at: &str, cx: &mut App) {
     let at = if at == "top" { ProjectList::Top } else { ProjectList::Left };
     settings::update(cx, |f| f.terminal_list.projects = at);
 }
+
+/// Sections open as workspaces, or are only headings. Each window follows (WorkspaceView watches
+/// the settings).
+pub fn set_workspaces(on: bool, cx: &mut App) {
+    settings::update(cx, |f| f.terminal_list.workspaces = on);
+}
+
+pub fn set_workspace_new_terminal(which: &str, cx: &mut App) {
+    let which = if which == "ask" { settings::NewTerminalIn::Ask } else { settings::NewTerminalIn::Tab };
+    settings::update(cx, |f| f.terminal_list.workspace_new_terminal = which);
+}

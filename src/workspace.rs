@@ -1,5 +1,7 @@
 //! A workspace window: the projects (a list on the left or a bar on top), the shown project's
-//! terminals as tabs, the Files and Git panels and the editor.
+//! terminals as tabs, the Files and Git panels and the editor. With the setting on, a section opens
+//! as one workspace: its projects share one pane, with every folder in Files, every repository in
+//! Git and every terminal as a tab.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,7 +14,7 @@ use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable, TitleBar};
+use gpui_kit::component::{Icon, Sizable, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -22,13 +24,14 @@ use crate::branches::{BranchEvent, BranchPicker};
 use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::git::{self, DiffBase};
-use crate::gitpanel::{GitPanel, GitPanelEvent};
+use crate::gitpanel::GitPanelEvent;
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, TerminalEntry};
 use crate::paths;
 use crate::remote;
-use crate::settings::{self, ProjectList, Settings};
+use crate::repos::Repos;
+use crate::settings::{self, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::store::{Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, Workspace, new_id, project_key};
+use crate::store::{Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
 use crate::ui;
@@ -78,13 +81,59 @@ enum Side {
 
 type DropAt = Option<(Target, Side)>;
 
+/// What a pane is kept for: a project (by group id; None: the terminals in no group), or a section
+/// open as a workspace, whose projects share one pane.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Owner {
+    Project(Option<String>),
+    Workspace(String),
+}
+
+impl Owner {
+    /// Its key in `Workspace::projects`, where its open files and side panel are saved.
+    fn key(&self) -> String {
+        match self {
+            Owner::Project(group) => project_key(group),
+            Owner::Workspace(sid) => workspace_key(sid),
+        }
+    }
+
+    fn from_key(key: &str) -> Owner {
+        match key.strip_prefix(WORKSPACE_KEY) {
+            Some(sid) => Owner::Workspace(sid.to_string()),
+            None => Owner::Project(Some(key.to_string()).filter(|k| !k.is_empty())),
+        }
+    }
+}
+
+/// The folders the shown pane shows.
+struct PaneRoots {
+    /// Each folder with its project (group): a project's one, or each of a workspace's projects'.
+    folders: Vec<(PathBuf, Option<String>)>,
+    /// The active terminal's folder, which the header's buttons, the branch button and new files use.
+    active: PathBuf,
+    /// The workspace's name, when one is shown.
+    workspace: Option<String>,
+}
+
+/// Whose pane a terminal in `group` shows: its section's, when sections open as workspaces and its
+/// project is filed under one; else its project's.
+fn owner_in(ws: &Workspace, workspaces: bool, group: &Option<String>) -> Owner {
+    let section = group.as_ref().and_then(|g| ws.groups.iter().find(|x| &x.id == g)).and_then(|g| g.section.clone());
+    match section.filter(|s| workspaces && ws.sections.iter().any(|x| &x.id == s)) {
+        Some(sid) => Owner::Workspace(sid),
+        None => Owner::Project(group.clone()),
+    }
+}
+
 /// What a project shows beside its terminals: its open files, its file browser and Git panel (with
 /// their search, commit message and tab), and which side panel is open. Each project has its own,
 /// so switching projects swaps them and nothing of one project shows up in another.
 struct Pane {
     editor: Entity<EditorArea>,
     explorer: Entity<Explorer>,
-    git: Entity<GitPanel>,
+    /// The Git panel: a project's repository, or each of a workspace's.
+    git: Entity<Repos>,
     panel: Option<Panel>,
     _subs: Vec<Subscription>,
 }
@@ -102,15 +151,19 @@ pub struct WorkspaceView {
     active: Option<usize>,
     /// The terminal last shown in each project (by group id; None holds the terminals in no group).
     recent_tab: HashMap<Option<String>, String>,
-    /// The pane on screen, and the project it belongs to: the active terminal's (by group id, as
-    /// in `recent_tab`).
+    /// The terminal last shown in each workspace (by section id).
+    recent_ws: HashMap<String, String>,
+    /// The pane on screen, and what it belongs to: the active terminal's project, or its workspace.
     pane: Pane,
-    shown: Option<String>,
-    /// The other projects' panes, as they were left. A project gets its pane when first shown.
-    away: HashMap<Option<String>, Pane>,
-    /// The project each terminal was in when the panes were last matched to the projects, to tell
-    /// where a gone project's terminals went.
-    last_group: HashMap<String, Option<String>>,
+    shown: Owner,
+    /// The other projects' and workspaces' panes, as they were left. Each gets its pane when first
+    /// shown.
+    away: HashMap<Owner, Pane>,
+    /// Whose pane each terminal showed when the panes were last matched to their owners, to tell
+    /// where a gone project's (or workspace's) terminals went.
+    last_owner: HashMap<String, Owner>,
+    /// Sections open as workspaces (the setting), as this window last followed it.
+    workspaces: bool,
     branch: Entity<BranchPicker>,
     focus: FocusHandle,
     git_count: Option<usize>,
@@ -131,10 +184,11 @@ pub struct WorkspaceView {
     /// The Settings page, made when first opened; shown in place of the terminals while open.
     settings_page: Option<Entity<SettingsPage>>,
     settings_open: bool,
-    /// Watches the active terminal's repository, so the panels follow changes as they happen.
-    watcher: Option<RepoWatcher>,
-    /// The folder last asked to watch (its repository is looked up only when it changes).
-    watch_folder: Option<PathBuf>,
+    /// Watch the shown pane's repositories (a workspace has several), so the panels follow changes
+    /// as they happen.
+    watchers: Vec<RepoWatcher>,
+    /// The folders last asked to watch (their repositories are looked up only when they change).
+    watch_folders: Vec<PathBuf>,
     watch_seq: u64,
     _watch: Option<Task<()>>,
     /// The command palette or quick open, while shown.
@@ -179,9 +233,11 @@ struct Notice {
 impl WorkspaceView {
     pub fn new(ws: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let branch = cx.new(|cx| BranchPicker::new(window, cx));
-        // The pane of the project shown first; the others are made when their projects are shown.
-        let shown = ws.terminals.iter().find(|t| ws.active_terminal_id.as_ref() == Some(&t.id)).or(ws.terminals.first()).and_then(|t| t.group.clone());
-        let pane = Self::new_pane(ws.projects.get(&project_key(&shown)).cloned().unwrap_or_default(), ws.layout.git_tree, window, cx);
+        // The pane of the project (or workspace) shown first; the others are made when shown.
+        let workspaces = cx.global::<Settings>().file.terminal_list.workspaces;
+        let first = ws.terminals.iter().find(|t| ws.active_terminal_id.as_ref() == Some(&t.id)).or(ws.terminals.first()).and_then(|t| t.group.clone());
+        let shown = owner_in(&ws, workspaces, &first);
+        let pane = Self::new_pane(ws.projects.get(&shown.key()).cloned().unwrap_or_default(), ws.layout.git_tree, window, cx);
         let mut subs = vec![
             cx.subscribe(&branch, |this, _, e: &BranchEvent, cx| match e {
                 BranchEvent::Switched => {
@@ -204,6 +260,16 @@ impl WorkspaceView {
                 }
             }),
             cx.observe_window_appearance(window, |_, _, cx| settings::appearance_changed(cx)),
+            // Sections opening as workspaces, or not, changes whose pane each terminal shows.
+            cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                let on = cx.global::<Settings>().file.terminal_list.workspaces;
+                if on != this.workspaces {
+                    this.workspaces = on;
+                    this.sync_shown(window, cx);
+                    this.save(cx);
+                    cx.notify();
+                }
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 if this.window_active {
@@ -241,10 +307,12 @@ impl WorkspaceView {
             terminals: vec![],
             active: None,
             recent_tab: HashMap::new(),
+            recent_ws: HashMap::new(),
             pane,
             shown,
             away: HashMap::new(),
-            last_group: HashMap::new(),
+            last_owner: HashMap::new(),
+            workspaces,
             branch,
             focus: cx.focus_handle(),
             git_count: None,
@@ -261,8 +329,8 @@ impl WorkspaceView {
             handle: window.window_handle(),
             settings_page: None,
             settings_open: false,
-            watcher: None,
-            watch_folder: None,
+            watchers: vec![],
+            watch_folders: vec![],
             watch_seq: 0,
             _watch: None,
             palette: None,
@@ -288,7 +356,7 @@ impl WorkspaceView {
         }
         view._subs = subs;
         let active = view.ws.active_terminal_id.as_ref().and_then(|id| view.terminals.iter().position(|t| &t.read(cx).state.id == id)).unwrap_or(0);
-        view.last_group = view.terminal_groups(cx);
+        view.last_owner = view.terminal_owners(cx);
         view.show_pane(window, cx);
         view.activate(active, window, cx);
         view.started = true;
@@ -316,7 +384,7 @@ impl WorkspaceView {
         match e {
             TerminalEvent::Info => {
                 if is_active {
-                    self.sync_panels(cx);
+                    self.later(cx, |this, window, cx| this.sync_panels(window, cx));
                 }
                 self.save(cx);
                 cx.notify();
@@ -371,57 +439,63 @@ impl WorkspaceView {
 
     // ---------- each project's pane ----------
 
-    /// Every project's pane with its project, the shown one first.
-    fn panes(&self) -> impl Iterator<Item = (&Option<String>, &Pane)> {
+    /// Every pane with its owner, the shown one first.
+    fn panes(&self) -> impl Iterator<Item = (&Owner, &Pane)> {
         std::iter::once((&self.shown, &self.pane)).chain(&self.away)
     }
 
-    /// The editor of a project that has a pane.
-    fn editor_of(&self, project: &Option<String>) -> Option<Entity<EditorArea>> {
-        let pane = if *project == self.shown { Some(&self.pane) } else { self.away.get(project) };
+    /// The editor of an owner that has a pane.
+    fn editor_of(&self, owner: &Owner) -> Option<Entity<EditorArea>> {
+        let pane = if *owner == self.shown { Some(&self.pane) } else { self.away.get(owner) };
         pane.map(|p| p.editor.clone())
     }
 
-    /// The group each terminal is in, by terminal id.
-    fn terminal_groups(&self, cx: &App) -> HashMap<String, Option<String>> {
+    /// Whose pane a terminal in `group` shows: its project's, or its workspace's.
+    fn owner_of(&self, group: &Option<String>) -> Owner {
+        owner_in(&self.ws, self.workspaces, group)
+    }
+
+    /// Whose pane each terminal shows, by terminal id.
+    fn terminal_owners(&self, cx: &App) -> HashMap<String, Owner> {
         self.terminals
             .iter()
             .map(|t| {
                 let st = &t.read(cx).state;
-                (st.id.clone(), st.group.clone())
+                (st.id.clone(), self.owner_of(&st.group))
             })
             .collect()
     }
 
-    fn is_live(&self, project: &Option<String>, cx: &App) -> bool {
-        self.terminals.iter().any(|t| t.read(cx).state.group == *project)
+    fn is_live(&self, owner: &Owner, cx: &App) -> bool {
+        self.terminals.iter().any(|t| self.owner_of(&t.read(cx).state.group) == *owner)
     }
 
-    /// Where the terminals went that were in `project` when the panes were last matched: the shown
-    /// project if one of them is in it now, else where the first is; None if all were closed.
-    fn went(&self, project: &Option<String>, cx: &App) -> Option<Option<String>> {
-        let mut now = self.terminals.iter().map(|t| &t.read(cx).state).filter(|st| self.last_group.get(&st.id) == Some(project)).map(|st| &st.group);
+    /// Where the terminals went that showed `owner`'s pane when the panes were last matched: the
+    /// shown owner if one of them shows it now, else the first's owner; None if all were closed.
+    fn went(&self, owner: &Owner, cx: &App) -> Option<Owner> {
+        let mut now =
+            self.terminals.iter().map(|t| &t.read(cx).state).filter(|st| self.last_owner.get(&st.id) == Some(owner)).map(|st| self.owner_of(&st.group));
         let first = now.next()?;
-        Some(if *first == self.shown || now.any(|g| *g == self.shown) { self.shown.clone() } else { first.clone() })
+        Some(if first == self.shown || now.any(|o| o == self.shown) { self.shown.clone() } else { first })
     }
 
     /// A project's pane, with the files and side panel it had open when it was saved.
     fn new_pane(saved: ProjectView, tree: bool, window: &mut Window, cx: &mut Context<Self>) -> Pane {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
-        let git = cx.new(|cx| GitPanel::new(tree, window, cx));
+        let git = cx.new(|cx| Repos::new(tree, window, cx));
         let editor = cx.new(EditorArea::new);
         let _subs = Self::pane_subs(&explorer, &git, &editor, cx);
         editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), window, cx));
         Pane { editor, explorer, git, panel: saved.panel, _subs }
     }
 
-    fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<GitPanel>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
+    fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<Repos>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
         let (ed, ex) = (editor.downgrade(), explorer.downgrade());
         vec![
             cx.subscribe(explorer, |this, _, e: &ExplorerEvent, cx| match e {
                 ExplorerEvent::OpenFile(p, line) => this.open_file(p.clone(), line.map(|l| (l, 1)), cx),
                 // A folder in the project the file browser shows: the new terminal is in that project.
-                ExplorerEvent::NewTerminal(dir) => this.new_terminal_in(dir.clone(), None, cx),
+                ExplorerEvent::NewTerminal(dir) => this.new_terminal_from_files(dir.clone(), cx),
             }),
             cx.subscribe(git, move |this, git, e: &GitPanelEvent, cx| {
                 // Only the shown project's panel is on screen, but another's refresh may still finish.
@@ -440,7 +514,7 @@ impl WorkspaceView {
                         let label = label.clone();
                         this.branch.update(cx, |b, cx| b.set_label(label, cx));
                     }
-                    GitPanelEvent::Count(_) | GitPanelEvent::Head(_) => {}
+                    GitPanelEvent::Count(_) | GitPanelEvent::Head(_) | GitPanelEvent::ShowAlone => {}
                     GitPanelEvent::OpenCommitDiff { root, commit, file } => {
                         let (root, commit, file) = (root.clone(), commit.clone(), file.clone());
                         let _ = ed.update(cx, |ed, cx| ed.open_commit_diff(root, &commit, file, cx));
@@ -468,34 +542,35 @@ impl WorkspaceView {
         ]
     }
 
-    /// Show the pane of the active terminal's project and point it at the project. A project gets
-    /// its pane the first time it is shown. The other panes are matched to the projects as well:
-    /// terminals may have moved between projects or closed since.
+    /// Show the pane of the active terminal's project (or workspace) and point it at its folders.
+    /// Each gets its pane the first time it is shown. The other panes are matched to their owners as
+    /// well: terminals may have moved between projects, sections or closed since.
     fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = match self.active.and_then(|i| self.terminals.get(i)) {
-            Some(t) => t.read(cx).state.group.clone(),
+        let owner = match self.active.and_then(|i| self.terminals.get(i)) {
+            Some(t) => self.owner_of(&t.read(cx).state.group),
             None => self.shown.clone(),
         };
-        if project == self.shown {
+        if owner == self.shown {
             self.match_panes(window, cx);
         } else {
             self.pane.git.update(cx, |g, cx| g.set_visible(false, cx));
-            let left = std::mem::replace(&mut self.shown, project.clone());
-            // The pane stays on screen when its project became this one: its terminals were made
-            // a group, ungrouped or moved here, and this project had nothing of its own yet. So
-            // it does when the window had no terminal left and this is its first again.
-            let came_here = self.last_group.is_empty() || self.went(&left, cx).as_ref() == Some(&project);
-            let renamed = came_here && !self.away.contains_key(&project) && !self.is_live(&left, cx);
+            let left = std::mem::replace(&mut self.shown, owner.clone());
+            // The pane stays on screen when its owner became this one: its terminals were made a
+            // group, ungrouped, moved here or their section opened (or closed) as a workspace, and
+            // this one had nothing of its own yet. So it does when the window had no terminal left
+            // and this is its first again.
+            let came_here = self.last_owner.is_empty() || self.went(&left, cx).as_ref() == Some(&owner);
+            let renamed = came_here && !self.away.contains_key(&owner) && !self.is_live(&left, cx);
             if renamed {
-                self.ws.projects.remove(&project_key(&left));
-                if let Some(saved) = self.ws.projects.remove(&project_key(&project)) {
+                self.ws.projects.remove(&left.key());
+                if let Some(saved) = self.ws.projects.remove(&owner.key()) {
                     self.pane.editor.update(cx, |ed, cx| ed.restore(&saved.open_files, None, window, cx));
                 }
             } else {
-                let pane = match self.away.remove(&project) {
+                let pane = match self.away.remove(&owner) {
                     Some(pane) => pane,
                     None => {
-                        let saved = self.ws.projects.get(&project_key(&project)).cloned().unwrap_or_default();
+                        let saved = self.ws.projects.get(&owner.key()).cloned().unwrap_or_default();
                         Self::new_pane(saved, self.ws.layout.git_tree, window, cx)
                     }
                 };
@@ -504,7 +579,7 @@ impl WorkspaceView {
             self.match_panes(window, cx);
             self.show_pane(window, cx);
         }
-        self.sync_panels(cx);
+        self.sync_panels(window, cx);
     }
 
     /// The shown pane has just come on screen: its Git panel reads history again if that is its
@@ -512,7 +587,7 @@ impl WorkspaceView {
     fn show_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.pane.panel;
         self.pane.git.update(cx, |g, cx| g.set_visible(panel == Some(Panel::Git), cx));
-        self.git_count = self.pane.git.read(cx).count();
+        self.git_count = self.pane.git.read(cx).count(cx);
         self.refresh_panels(cx);
         self.pane.editor.update(cx, |ed, cx| {
             ed.refresh_diffs(cx);
@@ -521,34 +596,35 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Match the panes that are not shown to the projects, after terminals moved between projects
-    /// or closed. A project that is gone hands its open files to the project its terminals went to
-    /// (it was dropped on another, made a group or ungrouped). If they were all closed, its files
-    /// close with it, except those with unsaved changes: they move to the shown project.
+    /// Match the panes that are not shown to their owners, after terminals moved between projects
+    /// or sections, closed, or sections opened (or closed) as workspaces. An owner that is gone hands
+    /// its open files to the one its terminals went to (it was dropped on another, made a group,
+    /// ungrouped, or its section opened as a workspace). If they were all closed, its files close
+    /// with it, except those with unsaved changes: they move to the shown pane.
     fn match_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Most calls are a switch of terminal, with no terminal moved or closed since the last one.
-        let unchanged = self.last_group.len() == self.terminals.len()
+        let unchanged = self.last_owner.len() == self.terminals.len()
             && self.terminals.iter().all(|t| {
                 let st = &t.read(cx).state;
-                self.last_group.get(&st.id) == Some(&st.group)
+                self.last_owner.get(&st.id) == Some(&self.owner_of(&st.group))
             });
         if unchanged {
             return;
         }
-        // Projects with a pane, or with files saved for them and not shown since Tern started.
-        let saved = self.ws.projects.keys().map(|k| Some(k.clone()).filter(|k| !k.is_empty()));
-        let mut gone: Vec<Option<String>> = self.away.keys().cloned().chain(saved).filter(|k| *k != self.shown && !self.is_live(k, cx)).collect();
+        // Owners with a pane, or with files saved for them and not shown since Tern started.
+        let saved = self.ws.projects.keys().map(|k| Owner::from_key(k));
+        let mut gone: Vec<Owner> = self.away.keys().cloned().chain(saved).filter(|k| *k != self.shown && !self.is_live(k, cx)).collect();
         gone.sort();
         gone.dedup();
-        let moves: Vec<(Option<String>, Option<Option<String>>)> = gone
+        let moves: Vec<(Owner, Option<Owner>)> = gone
             .into_iter()
-            .map(|project| {
-                let to = self.went(&project, cx);
-                (project, to)
+            .map(|owner| {
+                let to = self.went(&owner, cx);
+                (owner, to)
             })
             .collect();
         for (project, to) in moves {
-            let saved = self.ws.projects.remove(&project_key(&project));
+            let saved = self.ws.projects.remove(&project.key());
             match (self.away.remove(&project), to) {
                 (Some(pane), Some(to)) => match self.editor_of(&to) {
                     Some(there) => {
@@ -556,8 +632,8 @@ impl WorkspaceView {
                         there.update(cx, |ed, cx| ed.adopt(tabs, cx));
                     }
                     None => {
-                        // It becomes that project's pane, with the files saved for that project too.
-                        if let Some(v) = self.ws.projects.remove(&project_key(&to)) {
+                        // It becomes that owner's pane, with the files saved for it too.
+                        if let Some(v) = self.ws.projects.remove(&to.key()) {
                             pane.editor.update(cx, |ed, cx| ed.restore(&v.open_files, None, window, cx));
                         }
                         self.away.insert(to, pane);
@@ -573,7 +649,7 @@ impl WorkspaceView {
                     match self.editor_of(&to) {
                         Some(there) => there.update(cx, |ed, cx| ed.restore(&v.open_files, None, window, cx)),
                         None => {
-                            let there = self.ws.projects.entry(project_key(&to)).or_default();
+                            let there = self.ws.projects.entry(to.key()).or_default();
                             for f in v.open_files {
                                 if !there.open_files.contains(&f) {
                                     there.open_files.push(f);
@@ -587,7 +663,7 @@ impl WorkspaceView {
                 (None, None) => {}
             }
         }
-        self.last_group = self.terminal_groups(cx);
+        self.last_owner = self.terminal_owners(cx);
     }
 
     // ---------- terminals ----------
@@ -605,6 +681,9 @@ impl WorkspaceView {
             let st = &term.read(cx).state;
             (st.group.clone(), st.id.clone())
         };
+        if let Owner::Workspace(sid) = self.owner_of(&group) {
+            self.recent_ws.insert(sid, id.clone());
+        }
         self.recent_tab.insert(group, id);
         term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
@@ -641,47 +720,83 @@ impl WorkspaceView {
         }
     }
 
-    /// Point the file browser and git panel at the active terminal's project.
-    fn sync_panels(&mut self, cx: &mut Context<Self>) {
-        let Some(term) = self.active.and_then(|i| self.terminals.get(i)) else { return };
-        let root = term.read(cx).root();
-        self.pane.editor.update(cx, |ed, _| ed.set_folder(root.clone()));
-        self.pane.explorer.update(cx, |ex, cx| ex.set_root(root.clone(), cx));
-        self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
-        self.pane.git.update(cx, |g, cx| g.set_root(root.clone(), cx));
-        self.watch_repo(root, cx);
+    /// The shown pane's folders: a project's one, or each of a workspace's projects' in list order
+    /// (for the active terminal's project, the active terminal's folder).
+    fn pane_roots(&self, cx: &App) -> Option<PaneRoots> {
+        let term = self.active.and_then(|i| self.terminals.get(i))?.read(cx);
+        let (group, root) = (term.state.group.clone(), term.root());
+        let Owner::Workspace(sid) = self.owner_of(&group) else {
+            return Some(PaneRoots { folders: vec![(root.clone(), group)], active: root, workspace: None });
+        };
+        let mut roots: Vec<(PathBuf, Option<String>)> = vec![];
+        for p in self.projects(cx).into_iter().filter(|p| self.section_of(p).as_deref() == Some(sid.as_str())) {
+            let folder = match self.project_tab(&p, cx) {
+                _ if p == group => root.clone(),
+                Some(i) => self.terminals[i].read(cx).root(),
+                None => continue,
+            };
+            if !roots.iter().any(|(r, _)| *r == folder) {
+                roots.push((folder, p));
+            }
+        }
+        Some(PaneRoots { folders: roots, active: root, workspace: self.section_name(&sid) })
     }
 
-    /// Follow changes in the repository `folder` is in, whatever makes them.
-    fn watch_repo(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        if self.watch_folder.as_ref() == Some(&folder) {
+    /// Point the file browser and the Git panel at the active terminal's project, or at every
+    /// project of its workspace.
+    fn sync_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(PaneRoots { folders, active: root, workspace }) = self.pane_roots(cx) else { return };
+        let folders: Vec<PathBuf> = folders.into_iter().map(|(r, _)| r).collect();
+        self.pane.editor.update(cx, |ed, _| ed.set_folder(root.clone()));
+        self.pane.explorer.update(cx, |ex, cx| ex.set_roots(folders.clone(), root.clone(), workspace.clone(), cx));
+        self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
+        self.pane.git.update(cx, |g, cx| g.set_roots(folders.clone(), root, workspace, window, cx));
+        // The branch as last read, until the panel reads it again: a pane shown again has it already.
+        let head = self.pane.git.read(cx).title_head(cx);
+        self.branch.update(cx, |b, cx| b.set_label(head, cx));
+        self.watch_repos(folders, cx);
+    }
+
+    /// Follow changes in the repositories `folders` are in, whatever makes them.
+    fn watch_repos(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.watch_folders == folders {
             return;
         }
-        self.watch_folder = Some(folder.clone());
+        self.watch_folders = folders.clone();
         self.watch_seq += 1;
         let seq = self.watch_seq;
-        let task = cx.background_spawn(async move { git::head(&folder).0 });
+        let task = cx.background_spawn(async move {
+            let mut tops: Vec<PathBuf> = vec![];
+            for top in folders.iter().filter_map(|f| git::head(f).0) {
+                if !tops.contains(&top) {
+                    tops.push(top);
+                }
+            }
+            tops
+        });
         cx.spawn(async move |this, cx| {
-            let top = task.await;
+            let tops = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.watch_seq == seq {
-                    this.set_watch(top, cx);
+                    this.set_watches(tops, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn set_watch(&mut self, top: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.watcher.as_ref().map(|w| &w.root) == top.as_ref() {
+    fn set_watches(&mut self, tops: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.watchers.len() == tops.len() && self.watchers.iter().zip(&tops).all(|(w, t)| w.root == *t) {
             return;
         }
-        self.watcher = None;
+        // One stream per repository, all signalling one task.
+        self.watchers.clear();
         self._watch = None;
-        let Some(top) = top else { return };
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let Some(w) = watch::watch(&top, tx) else { return };
-        self.watcher = Some(w);
+        self.watchers = tops.iter().filter_map(|top| watch::watch(top, tx.clone())).collect();
+        if self.watchers.is_empty() {
+            return;
+        }
         let handle = self.handle;
         self._watch = Some(cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
@@ -697,14 +812,19 @@ impl WorkspaceView {
         }));
     }
 
-    /// Files or git's state changed in the watched repository.
+    /// Files or git's state changed in a watched repository.
     fn on_disk_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bits = self.watcher.as_ref().map_or(0, |w| w.take());
+        let changed: Vec<(PathBuf, u8)> = self.watchers.iter().map(|w| (w.root.clone(), w.take())).filter(|(_, bits)| *bits != 0).collect();
+        let bits = changed.iter().fold(0, |all, (_, b)| all | b);
         if bits == 0 {
             return;
         }
         let files = bits & watch::FILES != 0;
-        self.pane.git.update(cx, |g, cx| g.refresh_with(bits & watch::GIT != 0, cx));
+        self.pane.git.update(cx, |g, cx| {
+            for (top, b) in &changed {
+                g.refresh_in(top, b & watch::GIT != 0, cx);
+            }
+        });
         self.pane.editor.update(cx, |ed, cx| {
             ed.refresh_diffs(cx);
             if files {
@@ -754,6 +874,24 @@ impl WorkspaceView {
                 this.activate(ix, window, cx);
             }
         });
+    }
+
+    /// A terminal from the file browser's "Open a terminal here". In a workspace it joins the
+    /// project whose folder `dir` is in, after that project's last terminal.
+    fn new_terminal_from_files(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let place = match self.pane_roots(cx) {
+            Some(PaneRoots { folders, workspace: Some(_), .. }) => {
+                folders.into_iter().filter(|(r, _)| dir.starts_with(r)).max_by_key(|(r, _)| r.components().count())
+            }
+            _ => None,
+        };
+        match place {
+            Some((root, group)) => {
+                let at = self.project_members(&group, cx).last().map(|&i| i + 1).unwrap_or(self.terminals.len());
+                self.add_terminal(dir, Some(root), group, at, cx);
+            }
+            None => self.new_terminal_in(dir, None, cx),
+        }
     }
 
     fn active_group(&self, cx: &App) -> Option<String> {
@@ -1105,15 +1243,57 @@ impl WorkspaceView {
         }
     }
 
+    // ---------- workspaces: sections whose projects share one pane ----------
+
+    fn section_name(&self, sid: &str) -> Option<String> {
+        self.ws.sections.iter().find(|s| s.id == sid).map(|s| s.name.clone())
+    }
+
+    /// Positions of the terminals an owner shows as tabs: a project's, or every terminal of a
+    /// workspace's projects.
+    fn owner_members(&self, owner: &Owner, cx: &App) -> Vec<usize> {
+        match owner {
+            Owner::Project(group) => self.project_members(group, cx),
+            Owner::Workspace(sid) => self.section_members(sid, cx),
+        }
+    }
+
+    /// The tabs on screen: the active terminal's project's, or its workspace's.
+    fn shown_members(&self, cx: &App) -> Vec<usize> {
+        if self.active.is_some() { self.owner_members(&self.owner_of(&self.active_group(cx)), cx) } else { vec![] }
+    }
+
+    /// The terminal a workspace shows: the one last shown in it, else its first.
+    fn workspace_tab(&self, sid: &str, cx: &App) -> Option<usize> {
+        let members = self.section_members(sid, cx);
+        let recent = self.recent_ws.get(sid).and_then(|id| self.term_ix(id, cx)).filter(|ix| members.contains(ix));
+        recent.or(members.first().copied())
+    }
+
+    fn select_workspace(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
+        if let Some(ix) = self.workspace_tab(sid, cx) {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// The section shown as a workspace, if one is.
+    fn shown_workspace(&self, cx: &App) -> Option<String> {
+        match self.active.map(|_| self.owner_of(&self.active_group(cx))) {
+            Some(Owner::Workspace(sid)) => Some(sid),
+            _ => None,
+        }
+    }
+
     /// A folder as a new project, with one terminal in it, at the end of the list.
     fn add_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let gid = self.create_group(paths::file_name(&dir));
         self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
     }
 
-    /// The terminals ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the active project's tabs.
+    /// The terminals ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the tabs on screen.
     fn switchable(&self, cx: &App) -> Vec<usize> {
-        if self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { (0..self.terminals.len()).collect() }
+        if self.active.is_some() { self.shown_members(cx) } else { (0..self.terminals.len()).collect() }
     }
 
     fn select_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1123,11 +1303,26 @@ impl WorkspaceView {
         }
     }
 
-    /// The projects in order: what ⌘1…⌘9 pick and the collapsed list shows.
+    /// The projects in order, a workspace as one: what ⌘1…⌘9 pick and the collapsed list shows.
     fn rail_entries(&self, cx: &App) -> Vec<RailEntry> {
+        let mut seen = HashSet::new();
         self.projects(cx)
             .into_iter()
             .filter_map(|group| {
+                if let Owner::Workspace(sid) = self.owner_of(&group) {
+                    if !seen.insert(sid.clone()) {
+                        return None;
+                    }
+                    let members = self.section_members(&sid, cx);
+                    return Some(RailEntry {
+                        term: self.workspace_tab(&sid, cx)?,
+                        name: self.section_name(&sid).unwrap_or_default(),
+                        color: None,
+                        active: self.active.is_some_and(|a| members.contains(&a)),
+                        count: members.len(),
+                        target: Target::Section(sid),
+                    });
+                }
                 let term = self.project_tab(&group, cx)?;
                 let members = self.project_members(&group, cx);
                 let found = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
@@ -1708,6 +1903,8 @@ impl WorkspaceView {
             .collect();
         let editor = self.pane.editor.clone();
         let ed = editor.read(cx);
+        // The active terminal's repository's panel.
+        let git = self.pane.git.read(cx).test_panel(None, cx);
         serde_json::json!({
             "id": self.ws.id, "name": self.ws.name, "terminals": terminals,
             "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color})).collect::<Vec<_>>(),
@@ -1722,9 +1919,10 @@ impl WorkspaceView {
             "rail": self.test_rects(&self.rail_rows, &self.rail_scroll, cx),
             "tabRects": self.test_rects(&self.tab_rows, &self.tab_scroll, cx),
             "projectsOnTop": self.projects_on_top(cx),
-            "tabBar": if self.active.is_some() {
-                self.project_members(&self.active_group(cx), cx).iter().map(|&i| self.terminals[i].read(cx).tab_name()).collect::<Vec<_>>()
-            } else { vec![] },
+            "tabBar": self.shown_members(cx).iter().map(|&i| self.terminals[i].read(cx).tab_name()).collect::<Vec<_>>(),
+            "workspaces": self.workspaces,
+            "workspace": self.shown_workspace(cx).and_then(|sid| self.section_name(&sid)),
+            "repos": self.pane.git.read(cx).test_state(cx),
             "renaming": match &self.rename {
                 Some(Rename::Terminal(..)) => "terminal",
                 Some(Rename::Group(..)) => "group",
@@ -1734,8 +1932,9 @@ impl WorkspaceView {
             },
             "panel": self.pane.panel, "gitCount": self.git_count, "panes": 1 + self.away.len(),
             "files": self.pane.explorer.read(cx).row_names(), "selected": self.pane.explorer.read(cx).selected(), "createIn": self.pane.explorer.read(cx).create_dir(),
-            "git": self.pane.git.read(cx).file_names(),
-            "gitRows": self.pane.git.read(cx).test_rows(), "gitInfo": self.pane.git.read(cx).test_info(cx), "branch": self.branch.read(cx).test_state(),
+            "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
+            "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
+            "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),
             "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
@@ -1825,13 +2024,14 @@ impl WorkspaceView {
                             _ => self.new_terminal_in_project(p, cx),
                         }
                     }
-                    op @ ("toggle_section" | "rename_section" | "remove_section") => {
-                        // As a section's header and its menu do, by its place in the list.
+                    op @ ("toggle_section" | "rename_section" | "remove_section" | "select_section") => {
+                        // As a section's header, its chevron and its menu do, by its place in the list.
                         let ix = req["section"].as_u64().unwrap_or(0) as usize;
                         let Some(sid) = self.sections(cx).get(ix).map(|s| s.id.clone()) else { return serde_json::json!({"error": "no such section"}) };
                         match op {
                             "toggle_section" => self.toggle_section(&sid, cx),
                             "rename_section" => self.start_rename_section(&sid, window, cx),
+                            "select_section" => self.select_workspace(&sid, window, cx),
                             _ => self.remove_section(&sid, cx),
                         }
                     }
@@ -1892,7 +2092,7 @@ impl WorkspaceView {
                     Some(false) => DiffBase::Unstaged,
                     None => DiffBase::All,
                 };
-                match self.pane.git.read(cx).find(name) {
+                match self.pane.git.read(cx).find(name, cx) {
                     Some((root, file)) => {
                         self.pane.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
                         ok
@@ -1901,10 +2101,12 @@ impl WorkspaceView {
                 }
             }
             "git" => {
-                // The Git panel: see GitPanel::test_op.
+                // The Git panel: see Repos::test_op and GitPanel::test_op. In a workspace, "repo" is a
+                // repository's place in it; without it, the active terminal's.
                 let op = req["op"].as_str().unwrap_or("").to_string();
                 let arg = req["value"].clone();
-                self.pane.git.update(cx, |g, cx| g.test_op(&op, &arg, window, cx));
+                let repo = req["repo"].as_u64().map(|n| n as usize);
+                self.pane.git.update(cx, |g, cx| g.test_op(repo, &op, &arg, window, cx));
                 ok
             }
             "branch" => {
@@ -1922,7 +2124,8 @@ impl WorkspaceView {
             }
             "explorer" => {
                 // The file browser: "search" (text), "new_file" / "new_folder" (dir, default where the
-                // header's buttons create), "name" (text).
+                // header's buttons create), "name" (text), "terminal" (dir, as a folder's "Open a
+                // terminal here").
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 let dir = req["dir"].as_str().map(PathBuf::from);
                 let op = req["op"].as_str().unwrap_or("").to_string();
@@ -1934,6 +2137,7 @@ impl WorkspaceView {
                         None => ex.create_here(op == "new_folder", window, cx),
                     },
                     "name" => ex.set_create_name(&text, window, cx),
+                    "terminal" => dir.into_iter().for_each(|d| cx.emit(ExplorerEvent::NewTerminal(d))),
                     _ => {}
                 });
                 ok
@@ -2072,6 +2276,8 @@ impl WorkspaceView {
                     && !name.is_empty()
                 {
                     s.name = name;
+                    // A shown workspace's panels are titled with its name.
+                    self.sync_panels(window, cx);
                 }
             }
             Rename::Terminal(id, input) => {
@@ -2101,15 +2307,15 @@ impl WorkspaceView {
         let mut ws = self.ws.clone();
         ws.folder = terminals.first().map(|t| t.project.clone()).unwrap_or(ws.folder);
         ws.active_terminal_id = self.active.and_then(|i| terminals.get(i)).map(|t| t.id.clone());
-        // Each project's files and panel. A project that is gone is left to match_panes, which
-        // hands its files on; one not shown since start keeps what was saved.
-        let live: HashSet<Option<String>> = terminals.iter().map(|t| t.group.clone()).collect();
-        for (key, pane) in self.panes().filter(|(k, _)| live.contains(*k)) {
+        // Each project's (and workspace's) files and panel. One that is gone is left to
+        // match_panes, which hands its files on; one not shown since start keeps what was saved.
+        let live: HashSet<Owner> = terminals.iter().map(|t| self.owner_of(&t.group)).collect();
+        for (owner, pane) in self.panes().filter(|(k, _)| live.contains(*k)) {
             let view = pane.view(cx);
             if view.is_empty() {
-                ws.projects.remove(&project_key(key));
+                ws.projects.remove(&owner.key());
             } else {
-                ws.projects.insert(project_key(key), view);
+                ws.projects.insert(owner.key(), view);
             }
         }
         // The shown project's also where older versions look.
@@ -2426,13 +2632,15 @@ impl WorkspaceView {
     fn project_rows(&mut self, top: bool, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
         let active = self.active.map(|_| self.active_group(cx));
         let projects = self.projects(cx);
+        // Places in the list for ⌘1…⌘9 (a workspace is one), named in the bar's tooltips.
+        let places: Vec<Target> = if top { self.rail_entries(cx).into_iter().map(|e| e.target).collect() } else { vec![] };
         let mut seen = HashSet::new();
         let mut rows: Vec<(Target, AnyElement)> = vec![];
         let project = |this: &Self, q: &Option<String>, in_section: bool, cx: &mut Context<Self>| {
-            let is_active = active.as_ref() == Some(q);
+            // A workspace's projects are not marked: the workspace is what is shown.
+            let is_active = active.as_ref() == Some(q) && !(in_section && this.workspaces);
             let el = if top {
-                // Its place in the list, for ⌘1…⌘9 in its tooltip.
-                let n = projects.iter().position(|p| p == q).unwrap_or(usize::MAX);
+                let n = places.iter().position(|t| *t == Target::Project(q.clone())).unwrap_or(usize::MAX);
                 this.project_chip(q, is_active, in_section, n, cx)
             } else {
                 this.project_item(q, is_active, in_section, cx)
@@ -2465,10 +2673,33 @@ impl WorkspaceView {
         rows
     }
 
-    /// A section's heading in the list on the left. A click shows or hides its projects.
+    /// The chevron before a section's name. On a workspace it is a button of its own that shows or
+    /// hides the projects, as a click on the name shows the workspace.
+    fn section_chevron(&self, section: &Section, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sid = section.id.clone();
+        let collapsed = section.collapsed;
+        div()
+            .id(SharedString::from(format!("section-fold-{sid}")))
+            .flex_none()
+            .rounded(px(4.))
+            .text_color(c(theme::FAINT))
+            .child(ui::icon(if collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.))
+            .when(self.workspaces, |d| {
+                d.hover(|s| s.bg(c(theme::LINE_STRONG)).text_color(c(theme::TEXT)))
+                    .tooltip(ui::tooltip(if collapsed { "Show its projects" } else { "Hide its projects" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_section(&sid, cx);
+                    }))
+            })
+    }
+
+    /// A section's heading in the list on the left. A click shows or hides its projects; with
+    /// sections open as workspaces it shows the workspace, and its chevron shows or hides them.
     fn section_header(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let sid = section.id.clone();
+        let workspace = self.workspaces;
         let renaming = matches!(&self.rename, Some(Rename::Section(rid, _)) if *rid == sid);
         let name: AnyElement = match &self.rename {
             Some(Rename::Section(rid, input)) if *rid == sid => Input::new(input).small().into_any_element(),
@@ -2476,38 +2707,51 @@ impl WorkspaceView {
         };
         let (click_sid, menu_sid, more_sid, label) = (sid.clone(), sid.clone(), sid.clone(), section.name.clone());
         let more_weak = weak.clone();
+        // A shown workspace is marked as a shown project is; a hidden section holding the active
+        // project shows where you are.
+        let marked = has_active && (workspace || section.collapsed);
+        let tip = match (workspace, section.collapsed) {
+            (true, _) => "Show this workspace",
+            (false, true) => "Show this section's projects",
+            (false, false) => "Hide this section's projects",
+        };
         let header = div()
             .id(SharedString::from(format!("section-{sid}")))
             .relative()
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(26.))
+            .h(px(if workspace { 32. } else { 26. }))
             .mt(px(6.))
             .mb(px(2.))
             .pl(px(6.))
             .pr(px(32.))
             .rounded(px(6.))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(theme::MUTED))
-            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
-            // A hidden section holding the active project shows where you are.
-            .when(has_active && section.collapsed, |d| {
+            .when(!workspace, |d| {
+                d.text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(theme::MUTED))
+                    .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            })
+            .when(workspace, |d| d.font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT_SOFT)).hover(|s| s.bg(c(theme::HOVER))))
+            .when(marked, |d| {
                 d.bg(c(theme::RAISED))
                     .text_color(c(theme::TEXT))
                     .child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
             })
-            .tooltip(ui::tooltip(if section.collapsed { "Show this section's projects" } else { "Hide this section's projects" }))
+            .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename_section(&click_sid, window, cx);
+                } else if this.workspaces {
+                    this.select_workspace(&click_sid, window, cx);
                 } else {
                     this.toggle_section(&click_sid, cx);
                 }
             }))
             .when(!renaming, |d| d.on_drag(Dragged::Section(sid.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if section.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
+            .child(self.section_chevron(section, cx))
+            .when(workspace, |d| d.child(ui::icon("icons/layers.svg", 14.).flex_none().text_color(if marked { c(theme::AMBER) } else { c(theme::MUTED) })))
             .child(div().flex_1().min_w_0().child(name))
             .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
         drop_mark(header, mark(&self.rail_drop, &Target::Section(sid.clone())), false)
@@ -2747,10 +2991,13 @@ impl WorkspaceView {
     }
 
     /// A section in the bar along the top: its name and how many projects it holds, before them.
-    /// A click shows or hides its projects.
+    /// A click shows or hides its projects; with sections open as workspaces it shows the workspace,
+    /// and its chevron shows or hides them.
     fn section_chip(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let sid = section.id.clone();
+        let workspace = self.workspaces;
+        let marked = has_active && (workspace || section.collapsed);
         let renaming = matches!(&self.rename, Some(Rename::Section(rid, _)) if *rid == sid);
         let name: AnyElement = match &self.rename {
             Some(Rename::Section(rid, input)) if *rid == sid => div().w(px(120.)).child(Input::new(input).xsmall()).into_any_element(),
@@ -2768,28 +3015,39 @@ impl WorkspaceView {
             .max_w(px(200.))
             .px(px(7.))
             .rounded(px(6.))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(theme::MUTED))
-            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
-            // A hidden section holding the active project shows where you are.
-            .when(has_active && section.collapsed, |d| {
+            .when(!workspace, |d| {
+                d.text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(theme::MUTED))
+                    .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            })
+            .when(workspace, |d| d.font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT_SOFT)).hover(|s| s.bg(c(theme::HOVER))))
+            // A shown workspace is marked as a shown project is; a hidden section holding the
+            // active project shows where you are.
+            .when(marked, |d| {
                 d.bg(c(theme::RAISED))
                     .text_color(c(theme::TEXT))
                     .child(div().absolute().left(px(8.)).right(px(8.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER)))
             })
             // The line its projects sit on starts here.
             .when(!section.collapsed, |d| d.child(div().absolute().left(px(4.)).right(px(-2.)).bottom(px(-5.)).h(px(2.)).bg(c(theme::LINE_STRONG))))
-            .tooltip(ui::tooltip(if section.collapsed { "Show this section's projects" } else { "Hide this section's projects" }))
+            .tooltip(ui::tooltip(match (workspace, section.collapsed) {
+                (true, _) => "Show this workspace",
+                (false, true) => "Show this section's projects",
+                (false, false) => "Hide this section's projects",
+            }))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename_section(&click_sid, window, cx);
+                } else if this.workspaces {
+                    this.select_workspace(&click_sid, window, cx);
                 } else {
                     this.toggle_section(&click_sid, cx);
                 }
             }))
             .when(!renaming, |d| d.on_drag(Dragged::Section(sid.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if section.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
+            .child(self.section_chevron(section, cx))
+            .when(workspace, |d| d.child(ui::icon("icons/layers.svg", 13.).flex_none().text_color(if marked { c(theme::AMBER) } else { c(theme::MUTED) })))
             .child(div().min_w_0().child(name))
             .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
         drop_mark(chip, mark(&self.rail_drop, &Target::Section(sid)), true)
@@ -2797,10 +3055,43 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The row above the terminal: the active project's terminals as tabs, and a button for
-    /// another one.
+    /// The row above the terminal: the active project's (or workspace's) terminals as tabs, and a
+    /// button for another one.
     fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let members = if self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { vec![] };
+        let members = self.shown_members(cx);
+        let workspace = self.shown_workspace(cx);
+        let ask = workspace.is_some() && cx.global::<Settings>().file.terminal_list.workspace_new_terminal == NewTerminalIn::Ask;
+        let new_button: AnyElement = if ask {
+            // A menu of the workspace's projects: the new terminal goes in the one picked.
+            let weak = cx.entity().downgrade();
+            let sid = workspace.unwrap_or_default();
+            let choices: Vec<(Option<String>, String)> = self
+                .projects(cx)
+                .into_iter()
+                .filter(|p| self.section_of(p).as_deref() == Some(sid.as_str()))
+                .map(|p| {
+                    let name = self.project_name(&p, cx);
+                    (p, name)
+                })
+                .collect();
+            Button::new("tab-new")
+                .icon(Icon::default().path("icons/plus.svg"))
+                .ghost()
+                .small()
+                .tooltip("New terminal in…")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (p, name) in &choices {
+                        let p = p.clone();
+                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(on_ws(&weak, move |v, _, cx| v.new_terminal_in_project(p.clone(), cx))));
+                    }
+                    menu
+                })
+                .into_any_element()
+        } else {
+            ui::icon_button("tab-new", "icons/plus.svg", "New terminal in the same folder (⌘T)")
+                .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx)))
+                .into_any_element()
+        };
         self.tab_rows = members.iter().map(|&ix| Target::Term(self.terminals[ix].read(cx).state.id.clone())).collect();
         let tabs: Vec<AnyElement> = members.iter().enumerate().map(|(n, &ix)| self.tab_item(ix, n, cx)).collect();
         div()
@@ -2833,10 +3124,7 @@ impl WorkspaceView {
                         this.drop_dragged(dragged.clone(), at, cx);
                     })),
             )
-            .child(
-                ui::icon_button("tab-new", "icons/plus.svg", "New terminal in the same folder (⌘T)")
-                    .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx))),
-            )
+            .child(new_button)
             .into_any_element()
     }
 
@@ -2860,7 +3148,17 @@ impl WorkspaceView {
                 .into_any_element(),
         };
         let process = t.info.process.clone().filter(|_| list.show_program);
-        let tip = format!("{}{}", paths::tildify(&t.info.cwd, &home), if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() });
+        // In a workspace a tab carries its project's colour, and its tooltip the project's name.
+        let project = matches!(self.owner_of(&t.state.group), Owner::Workspace(_)).then(|| {
+            let group = t.state.group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
+            (group.and_then(|g| g.color.clone()), group.map(|g| g.name.clone()).unwrap_or_default())
+        });
+        let tip = format!(
+            "{}{}{}",
+            project.as_ref().map(|(_, name)| format!("{name}: ")).unwrap_or_default(),
+            paths::tildify(&t.info.cwd, &home),
+            if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() }
+        );
         // A coloured terminal's tab is tinted, as its row is in the list.
         let tint = t.state.color.as_deref().and_then(theme::tab_color);
         let k = list.color_strength;
@@ -2896,6 +3194,7 @@ impl WorkspaceView {
                 }
             }))
             .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
+            .children(project.map(|(color, _)| swatch(color.as_deref())))
             .child(name)
             .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)));
         drop_mark(tab, mark(&self.tab_drop, &Target::Term(id.clone())), true)
@@ -3327,4 +3626,48 @@ fn section_menu(ws: WeakEntity<WorkspaceView>, sid: String, menu: PopupMenu, _: 
     let menu =
         menu.item(PopupMenuItem::new(if collapsed { "Show projects" } else { "Hide projects" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_section(&s, cx))));
     menu.separator().item(PopupMenuItem::new("Remove section").on_click(on_ws(&ws, move |v, _, cx| v.remove_section(&sid, cx))))
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: GPUI's own #[test] macro would replace the standard one.
+    use super::{Owner, owner_in};
+    use crate::store::{Group, Section, Workspace};
+
+    fn workspace() -> Workspace {
+        let mut ws = Workspace::new(std::path::Path::new("/tmp/tern-ws"));
+        ws.groups = vec![
+            Group { id: "a1".into(), name: "argocd".into(), color: None, section: Some("s1".into()) },
+            Group { id: "b2".into(), name: "deploy".into(), color: None, section: Some("s1".into()) },
+            Group { id: "c3".into(), name: "site".into(), color: None, section: None },
+            // Filed under a section that no longer exists.
+            Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()) },
+        ];
+        ws.sections = vec![Section { id: "s1".into(), name: "NSDL_Deployment".into(), collapsed: false }];
+        ws
+    }
+
+    #[test]
+    fn a_sections_projects_share_its_pane_only_with_workspaces_on() {
+        let ws = workspace();
+        let g = |id: &str| Some(id.to_string());
+        let shared = Owner::Workspace("s1".into());
+        assert_eq!(owner_in(&ws, true, &g("a1")), shared);
+        assert_eq!(owner_in(&ws, true, &g("b2")), shared);
+        assert_eq!(owner_in(&ws, true, &g("c3")), Owner::Project(g("c3")), "a project in no section keeps its own");
+        assert_eq!(owner_in(&ws, true, &g("d4")), Owner::Project(g("d4")), "a section that is gone is no workspace");
+        assert_eq!(owner_in(&ws, true, &None), Owner::Project(None));
+        assert_eq!(owner_in(&ws, false, &g("a1")), Owner::Project(g("a1")), "off, a section is only a heading");
+    }
+
+    #[test]
+    fn owner_keys_round_trip_and_keep_project_keys() {
+        for owner in [Owner::Project(None), Owner::Project(Some("19a2b3".into())), Owner::Workspace("19a2c4".into())] {
+            assert_eq!(Owner::from_key(&owner.key()), owner);
+        }
+        // Projects keep the keys older versions saved them under.
+        assert_eq!(Owner::Project(Some("19a2b3".into())).key(), "19a2b3");
+        assert_eq!(Owner::Project(None).key(), "");
+        assert_eq!(Owner::Workspace("19a2c4".into()).key(), "section:19a2c4");
+    }
 }

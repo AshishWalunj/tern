@@ -1,7 +1,9 @@
 //! The Git panel for the active terminal's repository. Changes: a commit message box with Commit and
 //! Commit & Push, then every changed file in one list or folder tree. Click a file to see its changes.
 //! Hover a file to stage, unstage or revert it. History: commits of every branch with a graph; click a
-//! commit for its files, and a file for what the commit changed in it.
+//! commit for its files, and a file for what the commit changed in it. In a workspace each repository's
+//! panel is drawn as a block instead (see repos.rs): a row with its name, branch, pull and push, and
+//! its changes under it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,6 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::git::{self, Code, Commit, DiffBase, FileStatus, GraphRow, Kind, RefLabel, Status};
+use crate::paths;
 use crate::theme::{self, c, ca};
 use crate::ui::{self, icon_button};
 
@@ -42,6 +45,8 @@ pub enum GitPanelEvent {
     Head(Option<String>),
     /// The list/tree choice changed (to save with the workspace).
     TreeView(bool),
+    /// A block's History button: show this repository on its own, at its history.
+    ShowAlone,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -160,6 +165,9 @@ pub struct GitPanel {
     history_loading: bool,
     /// The commit whose files are shown, and its files once read.
     open_commit: Option<(String, Option<Vec<FileStatus>>)>,
+    /// Drawn as one block of a workspace's Git panel, and whether its changes are folded away.
+    block: bool,
+    folded: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -259,8 +267,40 @@ impl GitPanel {
             history_limit: HISTORY_PAGE,
             history_loading: false,
             open_commit: None,
+            block: false,
+            folded: false,
             _subs: subs,
         }
+    }
+
+    pub fn root(&self) -> Option<&PathBuf> {
+        self.root.as_ref()
+    }
+
+    /// The checked-out branch as last read, or None outside a repository.
+    pub fn head(&self) -> Option<String> {
+        self.status.as_ref().map(head_label)
+    }
+
+    /// Draw as one block of a workspace's Git panel, or as a panel of its own. A block shows its
+    /// changes; its history is shown with the panel on its own.
+    pub fn set_block(&mut self, block: bool, cx: &mut Context<Self>) {
+        if self.block != block {
+            self.block = block;
+            if block {
+                self.tab = Tab::Changes;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn is_folded(&self) -> bool {
+        self.folded
+    }
+
+    pub fn toggle_fold(&mut self, cx: &mut Context<Self>) {
+        self.folded = !self.folded;
+        cx.notify();
     }
 
     /// Point the panel at a folder (the active terminal's project) and read its status.
@@ -322,7 +362,7 @@ impl GitPanel {
         }
     }
 
-    fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         if tab == Tab::History {
             self.load_history(cx);
@@ -901,6 +941,124 @@ impl GitPanel {
             .collect()
     }
 
+    /// "Changes", how many and how many staged, with Stage all and Unstage all; None with no changes.
+    fn changes_header(&self, files: &[FileStatus], cx: &mut Context<Self>) -> Option<AnyElement> {
+        if files.is_empty() {
+            return None;
+        }
+        let staged = files.iter().filter(|f| is_staged(f)).count();
+        let unstaged = files.iter().any(has_unstaged);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(30.))
+                .pl(px(13.))
+                .pr(px(6.))
+                .text_size(px(12.))
+                .text_color(c(theme::MUTED))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"))
+                .child(div().flex_1().text_color(c(theme::FAINT)).child(if staged > 0 {
+                    format!("{} · {staged} staged", files.len())
+                } else {
+                    files.len().to_string()
+                }))
+                .when(staged > 0, |d| {
+                    d.child(
+                        icon_button("git-unstage-all", "icons/minus.svg", "Unstage all")
+                            .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx))),
+                    )
+                })
+                .when(unstaged, |d| {
+                    d.child(icon_button("git-stage-all", "icons/plus.svg", "Stage all").on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx))))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// One repository of a workspace's Git panel: a row with its name, branch, pull and push, then
+    /// (unless folded) its commit box and changes. The panel around the blocks scrolls.
+    fn render_block(&self, cx: &mut Context<Self>) -> AnyElement {
+        let home = paths::home();
+        let name = self.root.as_ref().map(|r| paths::file_name(r)).unwrap_or_default();
+        let tip = self.root.as_ref().map(|r| paths::tildify(r, &home)).unwrap_or_default();
+        let folded = self.folded;
+        let count = self.status.as_ref().map(|s| s.files.len()).filter(|n| *n > 0);
+        let head = self.status.as_ref().map(|s| {
+            let label = head_label(s);
+            // The branch keeps its width (a long one is cut); the repository's name gives way first.
+            div()
+                .id("git-block-branch")
+                .flex()
+                .flex_none()
+                .max_w(px(110.))
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .text_color(c(theme::MUTED))
+                .tooltip(ui::tooltip(label.clone()))
+                .child(ui::icon("icons/git-branch.svg", 12.).flex_none().text_color(c(theme::AMBER)))
+                .child(div().min_w_0().truncate().child(label))
+        });
+        let toggle = div()
+            .id("git-block-toggle")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .tooltip(ui::tooltip(tip))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_fold(cx)))
+            .child(
+                div().flex_none().text_color(c(theme::FAINT)).child(ui::icon(if folded { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)),
+            )
+            .child(div().min_w(px(40.)).flex_shrink(1.).truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::TEXT)).child(name))
+            .children(head);
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(36.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .hover(|s| s.bg(c(theme::HOVER)))
+            .child(toggle)
+            .children(self.status.as_ref().and_then(|s| self.sync_buttons(s, cx)))
+            // Folded, its changes are still counted.
+            .when_some(count.filter(|_| folded), |d, n| {
+                d.child(div().flex_none().px(px(4.)).text_size(px(11.5)).text_color(c(theme::FAINT)).child(n.to_string()))
+            })
+            .when(self.status.is_some(), |d| {
+                d.child(icon_button("git-block-history", "icons/clock.svg", "History").on_click(cx.listener(|_, _, _, cx| cx.emit(GitPanelEvent::ShowAlone))))
+            })
+            .child(icon_button("git-block-refresh", "icons/refresh-cw.svg", "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx))));
+        let quiet = |text: &'static str| div().pl(px(26.)).pb(px(10.)).text_size(px(12.)).text_color(c(theme::FAINT)).child(text).into_any_element();
+        let body: Option<AnyElement> = (!folded).then(|| match &self.status {
+            None if !self.loaded => quiet("Reading git status…"),
+            None => quiet("Not in a git repository."),
+            Some(s) => match self.commit_box(s, cx) {
+                // Nothing to commit or push.
+                None if s.files.is_empty() => quiet("No changes."),
+                commit => {
+                    let files = sorted_files(s);
+                    let root = s.root.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .pb(px(6.))
+                        .children(commit)
+                        .children(self.changes_header(&files, cx))
+                        .children(self.file_rows(&files, &root, cx))
+                        .into_any_element()
+                }
+            },
+        });
+        div().flex().flex_col().flex_none().border_b_1().border_color(c(theme::LINE)).child(row).children(body).into_any_element()
+    }
+
     /// ↓ Pull and ↑ Push beside the branch, with the commits to pull and to push as of the last fetch.
     /// A branch with no upstream gets only ↑, which publishes it; a detached HEAD gets neither.
     fn sync_buttons(&self, s: &Status, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1286,6 +1444,9 @@ fn note(lines: &[&'static str]) -> AnyElement {
 
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.block {
+            return self.render_block(cx);
+        }
         let in_repo = self.status.is_some();
         let (title, sync) = match &self.status {
             None => (div().child("Git").into_any_element(), None),
@@ -1323,37 +1484,7 @@ impl Render for GitPanel {
                 let files = sorted_files(s);
                 let root = s.root.clone();
                 let rows = self.file_rows(&files, &root, cx);
-                let staged = files.iter().filter(|f| is_staged(f)).count();
-                let unstaged = files.iter().any(has_unstaged);
-                let list_header = (!files.is_empty()).then(|| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(30.))
-                        .pl(px(13.))
-                        .pr(px(6.))
-                        .text_size(px(12.))
-                        .text_color(c(theme::MUTED))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"))
-                        .child(div().flex_1().text_color(c(theme::FAINT)).child(if staged > 0 {
-                            format!("{} · {staged} staged", files.len())
-                        } else {
-                            files.len().to_string()
-                        }))
-                        .when(staged > 0, |d| {
-                            d.child(
-                                icon_button("git-unstage-all", "icons/minus.svg", "Unstage all")
-                                    .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx))),
-                            )
-                        })
-                        .when(unstaged, |d| {
-                            d.child(
-                                icon_button("git-stage-all", "icons/plus.svg", "Stage all")
-                                    .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx))),
-                            )
-                        })
-                });
+                let list_header = self.changes_header(&files, cx);
                 div()
                     .flex_1()
                     .min_h_0()
@@ -1433,6 +1564,7 @@ impl Render for GitPanel {
                 )
             })
             .child(body)
+            .into_any_element()
     }
 }
 

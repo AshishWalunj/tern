@@ -83,6 +83,13 @@ their history. How both comparisons were measured, and how to run them yourself,
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
   projects. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
   project of its own. With the projects on top, drag them across the bar the same way.
+- **Workspaces: several repositories as one.** Turn on **Open sections as workspaces** (Settings → Projects) and a
+  section's name shows all its projects together, the way a multi-root workspace does in VS Code, with no
+  workspace file: every terminal of its projects as a tab (each with its project's colour), every project's
+  folder as a row of the file tree, and every repository as a block of the Git panel, with its own branch, pull
+  and push, commit box and changes. A block's clock shows that repository on its own, at its history. The branch
+  button in the title bar names the shown tab's repository, and the Git badge counts every repository's changes.
+  The section's chevron still folds its projects away.
 - **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
   A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
@@ -282,7 +289,9 @@ current value, so the file always shows what you can set.
     "showFolder": true,
     "showBranch": true,
     "showProgram": true,
-    "colorStrength": 0.16
+    "colorStrength": 0.16,
+    "workspaces": false,
+    "workspaceNewTerminal": "tab"
   },
   "colors": {
     "dark": { "accent": "#e9a84c" },
@@ -297,7 +306,7 @@ current value, so the file always shows what you can set.
 | `theme` | `"dark"`, `"light"` or `"system"` (follows macOS) |
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
-| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1) |
+| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 | `checkForUpdates` | `true` to look for a new release when Tern starts and every six hours (updating always waits for you), `false` to check only when asked |
 

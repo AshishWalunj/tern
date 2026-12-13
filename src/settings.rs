@@ -37,6 +37,17 @@ pub enum ProjectList {
     Top,
 }
 
+/// Where the tab bar's + opens a terminal while a workspace is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewTerminalIn {
+    /// In the shown tab's project and folder, as ⌘T does.
+    #[default]
+    Tab,
+    /// A menu of the workspace's projects to pick from.
+    Ask,
+}
+
 /// Where the projects go, and what each project in the list shows under its name. (The key is
 /// still `terminalList`: the list once held terminals, and renaming it would reset these.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,11 +59,23 @@ pub struct TerminalList {
     pub show_program: bool,
     /// How strongly a terminal's colour tints its row, 0–1.
     pub color_strength: f32,
+    /// A section opens as one workspace: its projects' folders in Files, their repositories in Git
+    /// and their terminals as tabs, together. Off, a section is only a heading.
+    pub workspaces: bool,
+    pub workspace_new_terminal: NewTerminalIn,
 }
 
 impl Default for TerminalList {
     fn default() -> Self {
-        TerminalList { projects: ProjectList::Left, show_folder: true, show_branch: true, show_program: true, color_strength: 0.16 }
+        TerminalList {
+            projects: ProjectList::Left,
+            show_folder: true,
+            show_branch: true,
+            show_program: true,
+            color_strength: 0.16,
+            workspaces: false,
+            workspace_new_terminal: NewTerminalIn::Tab,
+        }
     }
 }
 

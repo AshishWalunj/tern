@@ -82,6 +82,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/terminal/complete.rs` | Path suggestions at the prompt: reading the typed command line, matching a folder's entries |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
+| `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
 | `src/editor.rs` | Open files and diffs |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |

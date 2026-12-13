@@ -108,6 +108,15 @@ pub fn project_key(group: &Option<String>) -> String {
     group.clone().unwrap_or_default()
 }
 
+/// How a workspace's key in `Workspace::projects` starts: a section open as a workspace keeps its
+/// files and panel there too. Group ids are hex digits, so it can't be taken for one.
+pub const WORKSPACE_KEY: &str = "section:";
+
+/// A section's key in `Workspace::projects`, for when it is open as a workspace.
+pub fn workspace_key(section: &str) -> String {
+    format!("{WORKSPACE_KEY}{section}")
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Bounds {
     pub x: f32,
@@ -243,7 +252,9 @@ impl Workspace {
         if !self.active_file.as_ref().is_some_and(|f| self.open_files.contains(f)) {
             self.active_file = self.open_files.first().cloned();
         }
-        let live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
+        // Each project's, and each section's (its files and panel as a workspace).
+        let mut live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
+        live.extend(self.sections.iter().map(|s| workspace_key(&s.id)));
         self.projects.retain(|k, _| live.contains(k));
         for v in self.projects.values_mut() {
             v.open_files.retain(|f| f.is_absolute());
@@ -522,6 +533,18 @@ mod tests {
         assert_eq!((w.sections[0].name.as_str(), w.sections[0].collapsed), ("Client work", true));
         let old = parse_state(r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p"}]}]}"#);
         assert!(old.workspaces[0].sections.is_empty(), "an older file has no sections");
+    }
+
+    #[test]
+    fn a_section_keeps_its_files_and_panel_as_a_workspace() {
+        let s = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p","group":"g1"}],
+              "groups":[{"id":"g1","name":"api","section":"s1"}],"sections":[{"id":"s1","name":"Client work"}],
+              "projects":{"section:s1":{"openFiles":["/p/a.rs"],"panel":"git"},"section:gone":{"panel":"files"}}}]}"#,
+        );
+        let w = &s.workspaces[0];
+        assert_eq!(w.projects[&workspace_key("s1")].panel, Some(Panel::Git));
+        assert!(!w.projects.contains_key("section:gone"), "a section that is gone is dropped");
     }
 
     #[test]

@@ -205,6 +205,26 @@ Scope rule: few features. A new feature has to serve one of the four above.
     0.84–1.22 s after; settled 112–136 MB in all. One run on top read a 5-second jump to about 210 MB and 3.2% CPU
     while idle, and one run of `main` a 2-second jump to 182 MB: the jumps described under item 27, not seen again
     in the other runs. Release binary 20 KB smaller.
+30. **Workspaces: a section opens as one** (2026-12-13, issue #23). Asked for: work that spans several repositories
+    side by side (a deployment in two repositories under one folder that is not one) needed VS Code's multi-root
+    workspace, because in Tern each repository was a project of its own, and the parent folder as a project showed
+    no Git at all. Rather than read `.code-workspace` files, a section becomes the workspace: **Open sections as
+    workspaces** (Settings → Projects, `terminalList.workspaces`, off by default) makes a section's name select the
+    workspace, and its projects share one pane. Panes are now kept per owner, a project or a workspace
+    (`Owner` in `workspace.rs`), so the code that hands a gone project's files to where its terminals went also
+    covers a section opening or closing as a workspace. The file tree takes several folders (each a row that folds,
+    with its own New file, Copy path, Show in Finder and terminal; search looks in all of them), and the Git panel
+    became `repos.rs`: one `GitPanel` per repository, drawn as blocks, each keeping its own commit message, and
+    shown alone for its history. Each shown repository gets its own file watcher, only while its workspace is
+    shown. A workspace's files and panel are saved under `section:<id>` in `projects`; `store.rs` now keeps those
+    keys for sections that exist, where before it dropped every key that was not a project's. A second setting,
+    `workspaceNewTerminal`, makes the tab bar's **+** a menu of the workspace's projects. Measured with
+    `tests/bench-projects.mjs` on an M4 Pro (release builds, three alternating runs of `main` and this change; the
+    benchmark has no sections, so it measures what the change costs when workspaces are not used): startup
+    0.48–0.51 s before and 0.47–1.20 s after; idle 83–101 MB and 0.1–0.3% CPU before, 84 MB and 0–0.1% after;
+    every project open 79–96 MB before and 79–115 MB after (the swing described under item 27), 0–0.2% CPU and
+    0.1%; four hidden projects printing 0.7% and 0.6–0.8%; the burst 1.13–1.18 s and 0.86–1.23 s of CPU; settled
+    112–129 MB in both. Release binary 133 KB larger.
 
 ## Decisions and why
 

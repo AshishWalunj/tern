@@ -15,6 +15,7 @@ mod palette;
 mod paths;
 mod procinfo;
 mod remote;
+mod repos;
 mod search;
 mod settings;
 mod settings_page;
@@ -48,7 +49,9 @@ gpui_kit::assets::icon_assets!(
         Download,
         RefreshCw,
         ScreenShare,
-        WandSparkles
+        WandSparkles,
+        Clock,
+        Layers
     ]
 );
 
