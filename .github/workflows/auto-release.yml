@@ -1,0 +1,76 @@
+name: Auto release
+
+# Every merge to main that changes the app becomes a new version for everyone: Tern's updater, the Homebrew cask
+# (Casks/tern.rb), the website's Tern.dmg button and scripts/install.sh all take the latest GitHub release.
+# scripts/auto-release.mjs picks the version (a feat/ branch merged: minor, else patch) and commits
+# "Release vX.Y.Z" with its tag. Pushing the tag starts release.yml, which builds Tern.app and publishes it.
+#
+# It pushes with a deploy key, the RELEASE_DEPLOY_KEY secret of the "release" environment, not with GITHUB_TOKEN:
+# a push made with GITHUB_TOKEN starts no other workflow, so release.yml would never run, and a deploy key can be
+# put on the bypass list of main's protection while GITHUB_TOKEN can't.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# One release at a time: two quick merges make two releases in turn, or one when the first already took both.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Anything to release?
+    # The release commit lands on main too, and has nothing new to release.
+    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: next
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/auto-release.mjs --dry-run
+
+  release:
+    name: Release v${{ needs.decide.outputs.version }}
+    needs: decide
+    if: ${{ needs.decide.outputs.version != '' }}
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: The deploy key is set up
+        env:
+          KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No RELEASE_DEPLOY_KEY in the release environment, so nothing can be released. See CONTRIBUTING.md, Releasing."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      - name: Commit and tag the version
+        id: next
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node scripts/auto-release.mjs
+      - name: Push them, which starts the build
+        # Empty when main moved on and a release already took everything.
+        if: ${{ steps.next.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: git push --atomic origin HEAD:main "v$VERSION"

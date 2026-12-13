@@ -25,6 +25,14 @@ jobs:
           command: |
             # Docs, the website and packaging can't change memory or CPU; skipping saves macOS minutes.
             # The check still reports success, so a required check isn't left waiting.
+            # A release commit (auto-release.yml) changes only the version; the merge before it was measured.
+            subject=$(git log -1 --format=%s)
+            case "$CIRCLE_BRANCH $subject" in
+              "main Release v"[0-9]*)
+                echo "A release commit: only the version changed."
+                circleci-agent step halt
+                exit 0 ;;
+            esac
             if [ "$CIRCLE_BRANCH" = main ]; then
               base=$(git rev-parse HEAD~1)
             else

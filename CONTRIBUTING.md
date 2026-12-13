@@ -196,15 +196,39 @@ colours people set in `settings.json` reach every part of the app.
 ## Releasing
 
 Installed copies of Tern update themselves from this repository's GitHub releases, so a release reaches everyone
-within six hours (or at once from **Check for Updates…**). To publish one, from an up-to-date `main` with nothing
-uncommitted:
+within six hours (or at once from **Check for Updates…**). The Homebrew cask, the website's **Download** button
+(`Tern.dmg`) and `scripts/install.sh` always take the latest release too.
+
+**Every merge to `main` that changes the app is released by itself.** The Auto release workflow
+(`.github/workflows/auto-release.yml`) runs `scripts/auto-release.mjs`, which:
+
+- releases only when the app changed since the last version (`src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `bin/`
+  or `scripts/bundle.sh`): a merge of docs, tests, the website or CI alone makes no release;
+- goes up a minor version when a `feat/` branch was merged since the last release (0.4.1 → 0.5.0), else a patch
+  version (0.4.1 → 0.4.2);
+- sets the version in `Cargo.toml`, `Cargo.lock` and the website's description of the app, commits
+  `Release vX.Y.Z`, tags it and pushes both. `node scripts/auto-release.mjs --dry-run` says what it would do.
+
+So never change the version in a pull request. For a major version, or to release by hand, run
+`scripts/release.sh 1.0.0` from an up-to-date `main`: it sets the version, commits, tags and pushes.
+
+The workflow pushes with a deploy key, because a push with GitHub's own workflow token starts no other workflow and
+can't pass `main`'s protection. Setting it up, once (`gh` signed in as a repository admin):
 
 ```sh
-scripts/release.sh 0.3.1
+ssh-keygen -t ed25519 -N "" -C "tern auto-release" -f /tmp/tern-release
+gh repo deploy-key add /tmp/tern-release.pub --allow-write --title "Auto release" -R Nirmitee-tech/tern
+gh api -X PUT repos/Nirmitee-tech/tern/environments/release \
+  -F "deployment_branch_policy[protected_branches]=false" -F "deployment_branch_policy[custom_branch_policies]=true"
+gh api -X POST repos/Nirmitee-tech/tern/environments/release/deployment-branch-policies -f name=main
+gh secret set RELEASE_DEPLOY_KEY --env release -R Nirmitee-tech/tern < /tmp/tern-release
+rm /tmp/tern-release /tmp/tern-release.pub
 ```
 
-It sets the version in `Cargo.toml`, commits, tags `v0.3.1` and pushes. That commit is the one change that goes to
-`main` without a pull request, so only a maintainer allowed to bypass the branch protection can release. The Release workflow
+Then add **Deploy keys** to the bypass list of `main`'s ruleset, so the release commit can reach it. The secret
+lives in an environment that only `main` can use, so no pull request's workflow can read it.
+
+Either way, the release commit is the one change that goes to `main` without a pull request. The Release workflow
 (`.github/workflows/release.yml`) then runs the unit tests, builds one Tern.app for Apple silicon and Intel Macs
 with `scripts/bundle.sh --universal --zip --dmg` and publishes `Tern-macos.zip` (for the updater, the install script
 and Homebrew) and `Tern.dmg` (for the website's download button), each with its `.sha256`, as the release, with
