@@ -149,6 +149,10 @@ pub struct WorkspaceView {
 /// Width of the collapsed list on the left.
 const COLLAPSED_RAIL: f32 = 52.;
 
+/// The title bar's left padding in full screen, where macOS hides the close, minimize and zoom buttons that the
+/// title bar otherwise keeps room for: the sidebar button then sits centred over the collapsed list.
+const FULL_SCREEN_TITLE_INSET: f32 = 9.;
+
 /// A project in the project list: its row, the terminal it shows, and what its square shows.
 struct RailEntry {
     target: Target,
@@ -1956,6 +1960,7 @@ impl WorkspaceView {
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
                     "format_document" => self.format_document(window, cx),
                     "toggle_sidebar" => self.toggle_sidebar(window, cx),
+                    "toggle_full_screen" => window.toggle_fullscreen(),
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
                         (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
                         (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
@@ -2140,7 +2145,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_titlebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.pane.panel;
         let name: AnyElement = match &self.rename {
             Some(Rename::Workspace(input)) => div().w(px(220.)).child(Input::new(input).small()).into_any_element(),
@@ -2171,6 +2176,7 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
+            .when(window.is_fullscreen(), |bar| bar.pl(px(FULL_SCREEN_TITLE_INSET)))
             .child(
                 div()
                     .flex()
@@ -2948,7 +2954,7 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Before anything is drawn: this window's accent is its project's colour.
         theme::set_accent(self.accent(cx));
         if !cx.has_active_drag() {
@@ -2978,7 +2984,7 @@ impl Render for WorkspaceView {
         let terminal = div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element();
         let editor = self.pane.editor.clone();
         let has_editor = !editor.read(cx).is_empty();
-        let titlebar = self.render_titlebar(cx);
+        let titlebar = self.render_titlebar(window, cx);
         // The projects: a list on the left (perhaps collapsed to squares) or a bar along the top.
         let top = self.projects_on_top(cx);
         let collapsed = self.ws.layout.rail_collapsed;

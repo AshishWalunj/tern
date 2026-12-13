@@ -100,7 +100,13 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         }
         _ if !testing => json!({"error": "unknown command"}),
         "state" => {
-            let windows: Vec<Value> = workspace_views(cx).into_iter().filter_map(|(_, v)| v.upgrade()).map(|v| v.read(cx).test_state(cx)).collect();
+            let mut windows = Vec::new();
+            for (handle, view) in workspace_views(cx) {
+                let Some(view) = view.upgrade() else { continue };
+                let mut state = view.read(cx).test_state(cx);
+                state["fullScreen"] = json!(handle.update(cx, |_, window, _| window.is_fullscreen()).unwrap_or(false));
+                windows.push(state);
+            }
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
             json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx)})
         }

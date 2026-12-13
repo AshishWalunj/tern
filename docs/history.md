@@ -349,6 +349,11 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   focus, and GPUI dispatches key bindings before the terminal's key handler. Tab and Shift+Tab are now bound to
   `NoAction` in the `Terminal` context (`src/app.rs`), checked by `tests/complete.mjs`.
 
+- In full screen the title bar started with an empty gap (issue #21): gpui-component's `TitleBar` always keeps 80
+  points on the left for the close, minimize and zoom buttons, which macOS hides in full screen. In full screen the
+  workspace's title bar pads by 9 instead, so the sidebar button sits over the collapsed project list
+  (`tests/fullscreen.mjs`).
+
 ## Left out on purpose
 
 - Search across the editor tabs on the right: declined.
