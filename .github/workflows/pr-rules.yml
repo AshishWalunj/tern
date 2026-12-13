@@ -5,11 +5,12 @@ name: PR rules
 # (CONTRIBUTING.md, AGENTS.md). This runs scripts/check-branch.mjs and scripts/check-commits.mjs on every pull
 # request, from forks too.
 #
-# pull_request_target runs the workflow and the scripts as they are on main, so a pull request can't change the
-# check it is held to. It reads only the pull request's details: it never checks out or runs the pull request's
-# code, which is what makes pull_request_target safe here.
+# It uses pull_request, not pull_request_target: GitHub blocks pull_request_target in public repositories by
+# default, and recommends pull_request when a workflow needs no secrets. The check only reads public details of the
+# pull request, its issue and its commits, which the read-only token of a fork's pull request can do. It runs from
+# the pull request's own copy of this file and the scripts, so look out for changes to them in a review.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions:
