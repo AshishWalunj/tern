@@ -182,6 +182,13 @@ impl Repos {
         }
     }
 
+    /// The header's Refresh button: every repository fetches too, at once.
+    fn refresh_and_fetch(&mut self, cx: &mut Context<Self>) {
+        for (p, _) in &self.panels {
+            p.update(cx, |p, cx| p.refresh_and_fetch(cx));
+        }
+    }
+
     /// Reads again the repositories in `top`, the repository the watcher saw change (all of them if
     /// none is in it: a folder reached through a link). `history` as in GitPanel::refresh_with.
     pub fn refresh_in(&mut self, top: &Path, history: bool, cx: &mut Context<Self>) {
@@ -223,7 +230,8 @@ impl Repos {
         }
     }
 
-    /// Each repository: its name, branch, changed files and whether its block is folded.
+    /// Each repository: its name, branch, changed files, whether its block is folded, and its commit
+    /// box's state with the commits to pull and to push.
     pub fn test_state(&self, cx: &App) -> serde_json::Value {
         let repos: Vec<serde_json::Value> = self
             .panels
@@ -232,6 +240,7 @@ impl Repos {
                 let p = p.read(cx);
                 serde_json::json!({
                     "name": p.root().map(|r| paths::file_name(r)), "head": p.head(), "count": p.count(), "folded": p.is_folded(), "rows": p.test_rows(),
+                    "info": p.test_info(cx),
                 })
             })
             .collect();
@@ -241,7 +250,8 @@ impl Repos {
         })
     }
 
-    /// "fold" (the `repo`th block), "alone" (show the `repo`th alone; no repo: all again), or one of
+    /// "fold" (the `repo`th block), "alone" (show the `repo`th alone; no repo: all again), "refresh_all"
+    /// (the header's Refresh: every repository fetches), or one of
     /// GitPanel::test_op's on the `repo`th panel (the active terminal's with none).
     pub fn test_op(&mut self, repo: Option<usize>, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.test_panel(repo, cx);
@@ -255,6 +265,7 @@ impl Repos {
                 let root = repo.and(panel).and_then(|p| p.read(cx).root().cloned());
                 self.show_alone(root, cx);
             }
+            "refresh_all" => self.refresh_and_fetch(cx),
             _ => {
                 if let Some(p) = panel {
                     p.update(cx, |p, cx| p.test_op(op, arg, window, cx));
@@ -326,8 +337,8 @@ impl Render for Repos {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!tree, cx))),
                     )
                     .child(
-                        icon_button("repos-refresh", "icons/refresh-cw.svg", "Refresh every repository")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        icon_button("repos-refresh", "icons/refresh-cw.svg", "Fetch and refresh every repository")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_and_fetch(cx))),
                     ),
             ))
             .child(div().id("repos-list").flex_1().min_h_0().overflow_y_scroll().children(self.panels.iter().map(|(p, _)| p.clone())))

@@ -225,6 +225,26 @@ Scope rule: few features. A new feature has to serve one of the four above.
     every project open 79–96 MB before and 79–115 MB after (the swing described under item 27), 0–0.2% CPU and
     0.1%; four hidden projects printing 0.7% and 0.6–0.8%; the burst 1.13–1.18 s and 0.86–1.23 s of CPU; settled
     112–129 MB in both. Release binary 133 KB larger.
+31. **The pull and push counts fetch first** (2026-12-13, issue #25). Reported: ↓ and ↑ seemed not to work and
+    nothing synced. Clicking them did pull and push; the counts beside them were the problem, since Tern never
+    fetched, so they were as old as the last `git fetch` in a terminal, and Refresh only read `git status`. Asked
+    for: the counts an IDE shows, checked when Refresh is pressed or the branch changes, with nothing on a timer.
+    `git::fetch` runs `git fetch` for a branch that has an upstream, never asks for a password and is stopped after
+    30 seconds; it doesn't take the lock staging and committing use, so they don't wait on the network. The panel
+    fetches from its Refresh button, a block's Refresh and the workspace's "Fetch and refresh every repository",
+    and when a status read finds the repository on another branch than it was last on (switched in Tern or in a
+    terminal; a rebase leaves its branch and comes back to it, which is not a switch). git names what a fetch
+    moves and says nothing otherwise, so the status and history are read again only when something moved. The
+    counts are dimmed while a fetch runs, and a pull or push of the same repository waits for it (`RemoteTurn` in
+    `git.rs`): git refuses to move a remote branch another git is moving. A fetch that fails says why after
+    Refresh, until the next one works, and stays quiet after a switch. How a pull, push or fetch went was written
+    only in the commit box, so on the History tab and under a folded block a failure said nothing; both now show
+    that line. Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, three runs of `main` and
+    two of this change; the benchmark has no remotes, so it measures that nothing else changed): idle 84–85 MB
+    and 0–0.3% CPU before, 84 MB and 0.1–0.5% after; every project open 81–112 MB before and 80–111 MB after (the
+    swing described under item 27), 0–0.1% CPU; four hidden projects printing 0.6% and 0.7%; the burst 0.86 s of
+    CPU before and 0.85–0.89 s after; settled 113–122 MB and 112–126 MB. Two earlier runs of `main` read the burst
+    as 0.01 s, too low to be one, and are left out of that figure. Release binary 24 KB larger.
 
 ## Decisions and why
 
@@ -239,6 +259,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | The benchmark skips docs-only changes | CircleCI's free plan gives about 150 macOS minutes a month, and each run builds Tern in release mode before measuring. |
 | Read a terminal's folder with `proc_pidinfo`, its program with `tcgetpgrp` | Polling `lsof` cost CPU; system calls are nearly free. |
 | Look up the git branch only after a command finishes | Avoids running git while the shell is busy. |
+| The Git panel fetches when Refresh is pressed or the branch changes, never on a timer | The pull and push counts are only as new as the last fetch, and IDEs fetch every few minutes; a timer would go to the network while nobody looks, against the rule that an idle Tern does nothing. A fetch never asks for a password and is stopped after 30 seconds, since a pull or push of the same repository waits for it. |
 | Re-check the folder on every quiet pause, plus once after each command | Fixes a race where `cd` output arrived after the check (it flaked under CPU load). |
 | Steady cursors (no blinking) | A blinking editor cursor kept about 100 MB of graphics memory. |
 | Check open files for outside changes every 2 s, always | Agents and builds change files while the window is in the background. |

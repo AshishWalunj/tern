@@ -149,10 +149,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   in it; reverting asks first and names any new files it would delete. Write a message and click **Commit** (⌘↵) or
   **Commit & Push**. When nothing is staged, the button reads **Commit all** and commits every change. When commits
   are waiting and nothing is left to commit, a **Push** button sends them.
-- **Pull and push** beside the branch at the top of the panel: **↓ 2** pulls the two commits waiting on the remote
-  (as of the last fetch), **↑ 1** pushes the one made here. A branch with no remote branch yet gets only **↑**, which
-  publishes it. When a pull stops on conflicts, or both sides have changed, the panel says what to do next. A long
-  branch name is cut short, with the whole name in its tooltip.
+- **Pull and push** beside the branch at the top of the panel: **↓ 2** pulls the two commits waiting on the remote,
+  **↑ 1** pushes the one made here. The numbers are checked against the remote when you press **Refresh** and when
+  you switch branches, in Tern or in a terminal; Tern never fetches on its own while idle. A branch with no remote
+  branch yet gets only **↑**, which publishes it. When a pull stops on conflicts, or both sides have changed, the
+  panel says what to do next. A long branch name is cut short, with the whole name in its tooltip.
 - **Live**: changes an agent, a build or a git command in a terminal makes show up within a second in the list,
   in open diffs and in the file browser, with no refresh. Paths .gitignore leaves out (such as `target/` or
   `node_modules/`) are skipped, so a build costs nothing.

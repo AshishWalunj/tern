@@ -243,6 +243,33 @@ fn run(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, String> {
     Err(if lines.is_empty() { format!("git {} failed.", args.first().unwrap_or(&"")) } else { lines.join("\n") })
 }
 
+/// Repositories whose remote branches a fetch, pull or push is moving now. git refuses to move a
+/// branch another git is moving, so a pull or push waits for a fetch of its repository, while other
+/// repositories fetch at the same time.
+static REMOTE_BUSY: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static REMOTE_FREE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Holds a repository in REMOTE_BUSY until dropped.
+struct RemoteTurn(PathBuf);
+
+impl RemoteTurn {
+    fn wait(root: &Path) -> Self {
+        let mut busy = REMOTE_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        while busy.iter().any(|r| r == root) {
+            busy = REMOTE_FREE.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        busy.push(root.to_path_buf());
+        RemoteTurn(root.to_path_buf())
+    }
+}
+
+impl Drop for RemoteTurn {
+    fn drop(&mut self) {
+        REMOTE_BUSY.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| *r != self.0);
+        REMOTE_FREE.notify_all();
+    }
+}
+
 /// Every path a change touches: a rename also touches the old name.
 fn paths_of(files: &[FileStatus]) -> Vec<&str> {
     let mut out = vec![];
@@ -315,6 +342,7 @@ fn head_commit(root: &Path) -> Option<String> {
 /// set up to. Returns what happened, such as "Pulled 2 commits from origin/main."
 pub fn pull(root: &Path) -> Result<String, String> {
     let up = upstream(root).ok_or("This branch doesn't track a remote branch yet. Push it first, then you can pull.")?;
+    let _turn = RemoteTurn::wait(root);
     let before = head_commit(root);
     if let Err(e) = run(root, &["pull", "--no-edit"], &[]) {
         let unmerged = run(root, &["diff", "--name-only", "--diff-filter=U"], &[]).unwrap_or_default();
@@ -358,9 +386,69 @@ pub fn commit(root: &Path, message: &str, all: bool) -> Result<String, String> {
     Ok(out.lines().next().unwrap_or("").trim().to_string())
 }
 
+/// Longest a fetch may take before it is stopped: the remote can't be reached for now. A pull or
+/// push of the same repository waits for it, so it must end.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Fetch the checked-out branch's remote, so the commits to pull and to push are counted against
+/// what it has now. Returns whether it moved anything: git names each branch it moves and says
+/// nothing otherwise, so the caller reads the repository again only then. It never asks for a
+/// password. It doesn't take `CHANGING`: it can wait seconds on the network, and staging or
+/// committing meanwhile is safe since it only moves remote branches.
+pub fn fetch(root: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let _turn = RemoteTurn::wait(root);
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("fetch")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't run git: {e}"))?;
+    // What git says arrives once it closes stderr, which it does as it ends; reading it on another
+    // thread lets this one give up after FETCH_TIMEOUT.
+    let mut stderr = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new().name("git-fetch".into()).spawn(move || {
+        let mut text = String::new();
+        if let Some(e) = stderr.as_mut() {
+            let _ = e.read_to_string(&mut text);
+        }
+        let _ = tx.send(text);
+    });
+    let text = match reader {
+        Ok(_) => rx.recv_timeout(FETCH_TIMEOUT).ok(),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Couldn't run git: {e}"));
+        }
+    };
+    let Some(text) = text else {
+        // Still running: stop it. Already ended (something it started kept stderr open): go by how.
+        if !matches!(child.try_wait(), Ok(Some(s)) if s.success()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("The remote didn't answer within {} seconds.", FETCH_TIMEOUT.as_secs()));
+        }
+        return Ok(true);
+    };
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("hint:")).collect();
+    if child.wait().is_ok_and(|s| s.success()) {
+        return Ok(!lines.is_empty());
+    }
+    Err(if lines.is_empty() { "git fetch failed.".to_string() } else { lines.join("\n") })
+}
+
 /// Push the checked-out branch. A branch without an upstream is pushed to `origin` (or the only
 /// remote) and set to track it. Returns where it went, such as `origin/main`.
 pub fn push(root: &Path) -> Result<String, String> {
+    let _turn = RemoteTurn::wait(root);
     if let Some(up) = upstream(root) {
         run(root, &["push", "-q"], &[])?;
         return Ok(up);
@@ -920,6 +1008,48 @@ mod tests {
         sh(&dir, &["config", "pull.ff", "true"]);
         let err = pull(&dir).unwrap_err();
         assert!(err.contains("conflicts in 1 file") && err.contains("git commit"), "a conflict: {err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A fetch counts what the remote has now as commits to pull, and says why when it can't reach it.
+    #[test]
+    fn fetches_what_the_remote_has() {
+        let base = std::env::temp_dir().join(format!("tern-git-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, other, origin) = (base.join("work"), base.join("other"), base.join("origin.git"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |at: &Path, args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=T"]).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        sh(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        sh(&base, &["clone", "-q", "--bare", dir.to_str().unwrap(), origin.to_str().unwrap()]);
+        sh(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        sh(&dir, &["fetch", "-q", "origin"]);
+        sh(&dir, &["branch", "-q", "-u", "origin/main"]);
+        sh(&base, &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        sh(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        sh(&other, &["push", "-q"]);
+        assert_eq!(status(&dir).unwrap().behind, 0, "without a fetch, the new commit isn't known yet");
+        assert!(fetch(&dir).unwrap(), "a fetch that brings a commit says it moved something");
+        let s = status(&dir).unwrap();
+        assert_eq!((s.ahead, s.behind), (0, 1), "after a fetch it is one to pull");
+        assert!(!fetch(&dir).unwrap(), "with nothing new on the remote, nothing moved");
+
+        // A pull clicked while this repository fetches waits for the fetch rather than fail on its lock.
+        let turn = RemoteTurn::wait(&dir);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = dir.clone();
+        std::thread::spawn(move || tx.send(pull(&at)));
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "the pull waits");
+        drop(turn);
+        let pulled = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the pull goes on once the fetch is done");
+        assert_eq!(pulled.unwrap(), "Pulled 1 commit from origin/main.");
+
+        sh(&dir, &["remote", "set-url", "origin", base.join("gone.git").to_str().unwrap()]);
+        let err = fetch(&dir).unwrap_err();
+        assert!(err.contains("gone.git"), "an unreachable remote: {err}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

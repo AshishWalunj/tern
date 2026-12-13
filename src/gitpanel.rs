@@ -159,6 +159,13 @@ pub struct GitPanel {
     error: Option<String>,
     /// The last commit or push that worked.
     done: Option<String>,
+    /// The repository whose remote is being fetched, to count the commits to pull and to push.
+    fetching: Option<PathBuf>,
+    /// Why the last fetch asked for with Refresh failed, until the next fetch or change.
+    fetch_failed: Option<String>,
+    /// The repository and the branch it was last on. A rebase leaves its branch and comes back to
+    /// it, which is not a switch.
+    on_branch: Option<(PathBuf, String)>,
     history: Option<History>,
     history_seq: u64,
     history_limit: usize,
@@ -262,6 +269,9 @@ impl GitPanel {
             busy: None,
             error: None,
             done: None,
+            fetching: None,
+            fetch_failed: None,
+            on_branch: None,
             history: None,
             history_seq: 0,
             history_limit: HISTORY_PAGE,
@@ -352,7 +362,17 @@ impl GitPanel {
                 this.loaded = true;
                 cx.emit(GitPanelEvent::Count(status.as_ref().map(|s| s.files.len())));
                 cx.emit(GitPanelEvent::Head(status.as_ref().map(head_label)));
+                // Switched branches, here or in a terminal: the new branch's counts are as old as
+                // its last fetch.
+                let on = status.as_ref().and_then(|s| s.branch.clone().map(|b| (s.root.clone(), b)));
+                let switched = matches!((&this.on_branch, &on), (Some(old), Some(new)) if old.0 == new.0 && old.1 != new.1);
+                if on.is_some() {
+                    this.on_branch = on;
+                }
                 this.status = status;
+                if switched {
+                    this.fetch(false, cx);
+                }
                 cx.notify();
             });
         })
@@ -360,6 +380,62 @@ impl GitPanel {
         if history && self.visible && self.tab == Tab::History {
             self.load_history(cx);
         }
+    }
+
+    /// The Refresh button: reads the status, and fetches so the commits to pull and to push are
+    /// counted against what the remote has now. Fetching only then and on a branch switch, never on
+    /// a timer, keeps an idle Tern off the network.
+    pub fn refresh_and_fetch(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        self.fetch(true, cx);
+    }
+
+    /// Fetches the checked-out branch's remote off the main thread, and reads the repository again
+    /// if that moved anything. A branch without an upstream has no counts, so it isn't fetched. With
+    /// `loud`, a fetch that fails says why (the Refresh button was pressed); otherwise the counts
+    /// just stay as they were.
+    fn fetch(&mut self, loud: bool, cx: &mut Context<Self>) {
+        let on = self.status.as_ref().filter(|s| s.upstream.is_some() && !s.detached && Some(&s.root) == self.root.as_ref());
+        let Some((root, branch)) = on.map(|s| (s.root.clone(), s.branch.clone())) else { return };
+        if self.fetching.as_ref() == Some(&root) {
+            return;
+        }
+        self.fetching = Some(root.clone());
+        self.fetch_failed = None;
+        cx.notify();
+        let task = cx.background_spawn({
+            let root = root.clone();
+            async move { git::fetch(&root) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.fetching.as_ref() == Some(&root) {
+                    this.fetching = None;
+                }
+                // The panel may show another folder by now.
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                match result {
+                    Ok(true) => this.refresh(cx),
+                    Ok(false) => {}
+                    Err(e) if loud => this.fetch_failed = Some(format!("Couldn't fetch, so the counts may be out of date:\n{e}")),
+                    Err(_) => {}
+                }
+                // Switched meanwhile: the branch it is on now may follow another remote.
+                if this.status.as_ref().is_some_and(|s| s.root == root && s.branch != branch) {
+                    this.fetch(false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The checked-out branch's remote is being fetched.
+    fn is_fetching(&self) -> bool {
+        self.fetching.is_some() && self.fetching.as_ref() == self.status.as_ref().map(|s| &s.root)
     }
 
     pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -415,6 +491,7 @@ impl GitPanel {
         self.busy = busy;
         self.error = None;
         self.done = None;
+        self.fetch_failed = None;
         cx.notify();
         let task = cx.background_spawn(async move { op(&root) });
         cx.spawn_in(window, async move |this, cx| {
@@ -1034,12 +1111,17 @@ impl GitPanel {
             .when(self.status.is_some(), |d| {
                 d.child(icon_button("git-block-history", "icons/clock.svg", "History").on_click(cx.listener(|_, _, _, cx| cx.emit(GitPanelEvent::ShowAlone))))
             })
-            .child(icon_button("git-block-refresh", "icons/refresh-cw.svg", "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx))));
+            .child(
+                icon_button("git-block-refresh", "icons/refresh-cw.svg", "Fetch and refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_and_fetch(cx))),
+            );
         let quiet = |text: &'static str| div().pl(px(26.)).pb(px(10.)).text_size(px(12.)).text_color(c(theme::FAINT)).child(text).into_any_element();
-        let body: Option<AnyElement> = (!folded).then(|| match &self.status {
-            None if !self.loaded => quiet("Reading git status…"),
-            None => quiet("Not in a git repository."),
-            Some(s) => match self.commit_box(s, cx) {
+        let body: Option<AnyElement> = match &self.status {
+            // Folded, how its last pull or push went still shows.
+            _ if folded => self.status_line().map(|line| line.pl(px(26.)).pr(px(10.)).pb(px(10.)).into_any_element()),
+            None if !self.loaded => Some(quiet("Reading git status…")),
+            None => Some(quiet("Not in a git repository.")),
+            Some(s) => Some(match self.commit_box(s, cx) {
                 // Nothing to commit or push.
                 None if s.files.is_empty() => quiet("No changes."),
                 commit => {
@@ -1054,8 +1136,8 @@ impl GitPanel {
                         .children(self.file_rows(&files, &root, cx))
                         .into_any_element()
                 }
-            },
-        });
+            }),
+        };
         div().flex().flex_col().flex_none().border_b_1().border_color(c(theme::LINE)).child(row).children(body).into_any_element()
     }
 
@@ -1066,6 +1148,8 @@ impl GitPanel {
             return None;
         }
         let busy = self.busy.is_some();
+        // Dimmed while a fetch checks the counts; a click meanwhile waits for it (see git::RemoteTurn).
+        let fetching = self.is_fetching() && !busy;
         let commits = |n: u32| format!("{n} commit{}", if n == 1 { "" } else { "s" });
         let button = |id: &'static str, icon: &'static str, count: Option<u32>, tip: String| {
             let lit = count.is_some_and(|n| n > 0);
@@ -1083,6 +1167,7 @@ impl GitPanel {
                 .text_color(if lit { c(theme::TEXT) } else { c(theme::FAINT) })
                 .when(!busy, |d| d.hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT))))
                 .when(busy, |d| d.opacity(0.55).cursor_default())
+                .when(fetching, |d| d.opacity(0.55))
                 .tooltip(ui::tooltip(tip))
                 .child(svg().path(icon).size(px(13.)).text_color(if lit { c(theme::AMBER) } else { c(theme::MUTED) }))
                 .when_some(count, |d, n| d.child(n.to_string()))
@@ -1113,7 +1198,7 @@ impl GitPanel {
     /// The message box and the Commit, Commit & Push (or Push) buttons.
     fn commit_box(&self, s: &Status, cx: &mut Context<Self>) -> Option<AnyElement> {
         let changes = !s.files.is_empty();
-        if !changes && s.ahead == 0 && self.busy.is_none() && self.error.is_none() && self.done.is_none() {
+        if !changes && s.ahead == 0 && self.busy.is_none() && self.error.is_none() && self.done.is_none() && self.fetch_failed.is_none() {
             return None;
         }
         let staged = s.files.iter().filter(|f| is_staged(f)).count();
@@ -1168,12 +1253,6 @@ impl GitPanel {
         } else {
             div().into_any_element()
         };
-        let status_line = match (busy, &self.error, &self.done) {
-            (Some(b), _, _) => Some((b.to_string(), theme::MUTED)),
-            (_, Some(e), _) => Some((e.clone(), theme::RED)),
-            (_, _, Some(d)) => Some((d.clone(), theme::GREEN)),
-            _ => None,
-        };
         Some(
             div()
                 .flex()
@@ -1185,9 +1264,22 @@ impl GitPanel {
                 .border_color(c(theme::LINE))
                 .when(changes, |d| d.child(Textarea::new(&self.message).text_size(px(12.5))))
                 .child(buttons)
-                .when_some(status_line, |d, (text, color)| d.child(div().text_size(px(12.)).text_color(c(color)).child(text)))
+                .children(self.status_line())
                 .into_any_element(),
         )
+    }
+
+    /// What is running, or how the last commit, pull, push or fetch went. It is the commit box's
+    /// last line; the History tab and a folded block have no commit box and show it on its own, so
+    /// a pull, push or Refresh there never fails without a word.
+    fn status_line(&self) -> Option<Div> {
+        let (text, color) = match (self.busy, self.error.as_ref().or(self.fetch_failed.as_ref()), &self.done) {
+            (Some(b), _, _) => (b.to_string(), theme::MUTED),
+            (_, Some(e), _) => (e.clone(), theme::RED),
+            (_, _, Some(d)) => (d.clone(), theme::GREEN),
+            _ => return None,
+        };
+        Some(div().text_size(px(12.)).text_color(c(color)).child(text))
     }
 
     // ---------- tests ----------
@@ -1252,7 +1344,8 @@ impl GitPanel {
     pub fn test_info(&self, cx: &App) -> serde_json::Value {
         let s = self.status.as_ref();
         serde_json::json!({
-            "message": self.message.read(cx).value().to_string(), "busy": self.busy, "error": self.error, "done": self.done,
+            "message": self.message.read(cx).value().to_string(), "busy": self.busy, "error": self.error.as_ref().or(self.fetch_failed.as_ref()),
+            "done": self.done, "fetching": self.is_fetching(),
             "upstream": s.and_then(|s| s.upstream.clone()), "ahead": s.map(|s| s.ahead), "behind": s.map(|s| s.behind),
         })
     }
@@ -1260,7 +1353,8 @@ impl GitPanel {
     /// Test hooks: "tab" ("changes"/"history"), "tree" (true/false), "dir" (folder path), "commit"
     /// (row index of a commit), "commit_file" (file index of the open commit), "more"; changes:
     /// "stage", "unstage", "discard" (a path; discarding does not ask), "stage_all", "unstage_all",
-    /// "message" (text), "commit_changes" (true to push too), "push".
+    /// "message" (text), "commit_changes" (true to push too), "push", "pull", "refresh" (as the Refresh
+    /// button: fetch too).
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
         let file = || self.status.as_ref().and_then(|s| s.files.iter().find(|f| Some(f.path.as_str()) == arg.as_str()).cloned());
         match op {
@@ -1279,6 +1373,7 @@ impl GitPanel {
                 self.discard_dir(dir, files, window, cx);
             }
             "pull" => self.pull(window, cx),
+            "refresh" => self.refresh_and_fetch(cx),
             "stage_all" => self.stage_all(window, cx),
             "unstage_all" => self.unstage_all(window, cx),
             "message" => {
@@ -1473,13 +1568,26 @@ impl Render for GitPanel {
         let body: AnyElement = match (&self.status, self.tab) {
             (None, _) if !self.loaded => note(&["Reading git status…"]),
             (None, _) => note(&["This folder is not in a git repository.", "Run git init in the terminal to start one."]),
-            (Some(_), Tab::History) => match &self.history {
-                None => note(&["Reading the history…"]),
-                Some(h) if h.commits.is_empty() => note(&["No commits yet."]),
-                Some(_) => {
-                    uniform_list("git-history", self.history_rows().len(), cx.processor(Self::render_history_rows)).flex_1().py(px(4.)).into_any_element()
+            (Some(_), Tab::History) => {
+                let list = match &self.history {
+                    None => note(&["Reading the history…"]),
+                    Some(h) if h.commits.is_empty() => note(&["No commits yet."]),
+                    Some(_) => {
+                        uniform_list("git-history", self.history_rows().len(), cx.processor(Self::render_history_rows)).flex_1().py(px(4.)).into_any_element()
+                    }
+                };
+                match self.status_line() {
+                    None => list,
+                    Some(line) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(line.flex_none().px(px(10.)).py(px(8.)).border_b_1().border_color(c(theme::LINE)))
+                        .child(list)
+                        .into_any_element(),
                 }
-            },
+            }
             (Some(s), Tab::Changes) => {
                 let files = sorted_files(s);
                 let root = s.root.clone();
@@ -1544,7 +1652,10 @@ impl Render for GitPanel {
                             .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!tree, cx))),
                         )
                     })
-                    .child(icon_button("git-refresh", "icons/refresh-cw.svg", "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
+                    .child(
+                        icon_button("git-refresh", "icons/refresh-cw.svg", "Fetch and refresh")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_and_fetch(cx))),
+                    ),
             ))
             .when(in_repo, |d| {
                 d.child(
