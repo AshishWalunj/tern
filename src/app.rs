@@ -140,7 +140,11 @@ pub fn open_welcome(cx: &mut App) {
 
 pub fn close_window(handle: AnyWindowHandle, cx: &mut App) {
     forget_window(handle, cx);
-    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    // Deferred: a click or key in the window itself (a recent workspace on the welcome screen, ⌘W,
+    // ⇧⌘W, the menu) runs inside that window's update, which cannot be re-entered: it would stay open.
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    });
 }
 
 pub fn forget_window(handle: AnyWindowHandle, cx: &mut App) {

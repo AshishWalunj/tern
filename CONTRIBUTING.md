@@ -123,6 +123,7 @@ node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
+node tests/welcome.mjs                       # the welcome window: a recent workspace opens in its place; ⌘W and ⇧⌘W close windows
 node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 

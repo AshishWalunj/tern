@@ -402,6 +402,12 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   workspace's title bar pads by 9 instead, so the sidebar button sits over the collapsed project list
   (`tests/fullscreen.mjs`).
 
+- The welcome window stayed open after a recent workspace was clicked in it (issue #27), and ⌘W, ⇧⌘W and Close
+  window in the menu closed nothing: each asked to remove the window from inside that window's own click or key
+  handling, where GPUI can't update it, and the error was dropped. Tern stopped listing the window but it stayed
+  on screen. `close_window` now removes it once the event is handled (`cx.defer`). `tests/welcome.mjs` counts
+  the windows GPUI has open, not Tern's list of them.
+
 - Restart after an update did nothing when a program was running in a terminal or a file was unsaved (issue #34),
   and ⌘Q did nothing with a file unsaved: the question they ask was put to the window through its handle, from
   inside that window's own click or key handling, where GPUI can't update it again, and the error was dropped. The

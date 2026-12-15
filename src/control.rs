@@ -69,6 +69,10 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
+fn welcome_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h)
+}
+
 fn workspace_views(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<crate::workspace::WorkspaceView>)> {
     cx.global::<AppState>().views.clone()
 }
@@ -143,7 +147,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             crate::update::test_state(cx)
         }
         "screenshot" if req["window"] == "welcome" => {
-            let handle = cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);
+            let handle = welcome_window(cx);
             let path = req["path"].as_str().unwrap_or("/tmp/tern.png").to_string();
             match handle {
                 Some(h) => h.update(cx, |_, window, cx| screenshot(window, &path, cx)).unwrap_or(json!({"error": "window closed"})),
@@ -154,9 +158,13 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             app::open_welcome(cx);
             json!({"ok": true})
         }
+        // Every window GPUI has open, whether or not Tern still lists it.
+        "windows" => json!({"open": cx.windows().len()}),
         "mouse" | "key" => {
-            // Sent at window level, outside any view update, as the system would send them.
-            let Some((handle, _)) = target else { return json!({"error": "no workspace window"}) };
+            // Sent at window level, outside any view update, as the system would send them; to the
+            // welcome window with `window: "welcome"`.
+            let handle = if req["window"] == "welcome" { welcome_window(cx) } else { target.map(|(h, _)| h) };
+            let Some(handle) = handle else { return json!({"error": "no such window"}) };
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
