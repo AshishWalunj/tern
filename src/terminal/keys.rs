@@ -7,6 +7,7 @@ pub struct Mods {
     pub alt: bool,
     pub shift: bool,
     pub cmd: bool,
+    pub caps_lock: bool,
 }
 
 /// Bytes for a keystroke, or None when the terminal should ignore it (for example ⌘ shortcuts
@@ -104,11 +105,27 @@ pub fn to_bytes(key: &str, text: Option<&str>, m: Mods, app_cursor: bool) -> Opt
     }
 
     let text = text.filter(|t| !t.is_empty())?;
+    if m.caps_lock
+        && !m.ctrl
+        && let Some(capital) = capital(text)
+    {
+        return Some(capital.into_bytes());
+    }
     if m.alt && !m.ctrl {
         // Option types special characters on Mac layouts (#, @, €, …); send what it typed.
         return Some(text.as_bytes().to_vec());
     }
     Some(text.as_bytes().to_vec())
+}
+
+/// The capital of a single lower-case letter, as Caps Lock types it on a Mac (Shift doesn't undo
+/// it). None for anything else, and for a letter with no single capital ("ß" is "SS").
+fn capital(text: &str) -> Option<String> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let mut upper = c.to_uppercase();
+    let (Some(u), None) = (upper.next(), upper.next()) else { return None };
+    (u != c).then(|| u.to_string())
 }
 
 /// Ctrl+V: the key terminal agents (Claude Code, Codex) read an image from the clipboard on.
@@ -167,6 +184,19 @@ mod tests {
         assert_eq!(k("t", Some("t"), cmd), None, "⌘ shortcuts are not typed");
         let shift = Mods { shift: true, ..Default::default() };
         assert_eq!(k("enter", None, shift), Some(b"\x1b\r".to_vec()));
+    }
+
+    #[test]
+    fn caps_lock_types_capitals() {
+        let caps = Mods { caps_lock: true, ..Default::default() };
+        assert_eq!(k("a", Some("a"), caps), Some(b"A".to_vec()));
+        assert_eq!(k("a", Some("A"), Mods { shift: true, ..caps }), Some(b"A".to_vec()), "Shift doesn't undo it on a Mac");
+        assert_eq!(k("a", Some("å"), Mods { alt: true, ..caps }), Some("Å".as_bytes().to_vec()));
+        assert_eq!(k("1", Some("1"), caps), Some(b"1".to_vec()), "only letters change");
+        assert_eq!(k("ф", Some("ф"), caps), Some("Ф".as_bytes().to_vec()), "in any alphabet");
+        assert_eq!(k("ß", Some("ß"), caps), Some("ß".as_bytes().to_vec()), "a letter with no single capital stays");
+        assert_eq!(k("c", Some("c"), Mods { ctrl: true, ..caps }), Some(vec![3]), "Ctrl+C is still Ctrl+C");
+        assert_eq!(k("t", Some("t"), Mods { cmd: true, ..caps }), None);
     }
 
     #[test]

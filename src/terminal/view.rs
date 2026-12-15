@@ -433,9 +433,11 @@ impl TerminalView {
 
     // ---------- input ----------
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
-        let m = Mods { ctrl: k.modifiers.control, alt: k.modifiers.alt, shift: k.modifiers.shift, cmd: k.modifiers.platform };
+        // GPUI leaves Caps Lock out of the character a key types (only Shift and Option count), so
+        // the terminal applies it; the editor gets its text from macOS, which does.
+        let m = Mods { ctrl: k.modifiers.control, alt: k.modifiers.alt, shift: k.modifiers.shift, cmd: k.modifiers.platform, caps_lock: window.capslock().on };
         if self.suggest.is_some() && self.suggestion_key(&k.key, m, cx) {
             cx.stop_propagation();
             return;
@@ -744,7 +746,7 @@ impl TerminalView {
     fn send_report(&mut self, pos: Point<Pixels>, mods: &Modifiers, make: impl FnOnce(TermMode, usize, usize, Mods) -> Option<Vec<u8>>) {
         let Some((col, row)) = self.screen_cell(pos) else { return };
         let Some(mode) = self.session.as_ref().map(|s| *s.term.lock().mode()) else { return };
-        let m = Mods { ctrl: mods.control, alt: mods.alt, shift: mods.shift, cmd: mods.platform };
+        let m = Mods { ctrl: mods.control, alt: mods.alt, shift: mods.shift, cmd: mods.platform, ..Mods::default() };
         self.report_cell = Some((col, row));
         if let Some(bytes) = make(mode, col, row, m).filter(|b| !b.is_empty()) {
             self.write(bytes);
@@ -925,7 +927,7 @@ impl TerminalView {
         self.scroll_px -= lines as f32 * f32::from(l.line_h);
         let Some((col, row)) = self.screen_cell(e.position) else { return };
         let m = &e.modifiers;
-        let mods = Mods { ctrl: m.control, alt: m.alt, shift: m.shift, cmd: m.platform };
+        let mods = Mods { ctrl: m.control, alt: m.alt, shift: m.shift, cmd: m.platform, ..Mods::default() };
         let action = mouse::wheel(*s.term.lock().mode(), lines, col, row, mods);
         match action {
             Wheel::Send(bytes) => {

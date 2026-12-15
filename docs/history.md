@@ -408,6 +408,12 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   on screen. `close_window` now removes it once the event is handled (`cx.defer`). `tests/welcome.mjs` counts
   the windows GPUI has open, not Tern's list of them.
 
+- Caps Lock typed lower case in a terminal (issue #30), on every Mac, not only Intel ones: GPUI's macOS keystroke
+  works out the character a key types from Shift and Option only, and the terminal sends that character. The
+  editor wasn't affected because it gets its text from macOS. The terminal now capitalises a single letter while
+  `window.capslock()` is on, without Control or ⌘ (`src/terminal/keys.rs`); Shift doesn't undo it, as elsewhere
+  on a Mac (`tests/smoke.mjs`).
+
 - Restart after an update did nothing when a program was running in a terminal or a file was unsaved (issue #34),
   and ⌘Q did nothing with a file unsaved: the question they ask was put to the window through its handle, from
   inside that window's own click or key handling, where GPUI can't update it again, and the error was dropped. The

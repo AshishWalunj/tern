@@ -201,7 +201,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
 /// drag is held)/"drag" to `to_x`, `to_y`
 /// (with `hold`, not let go until a "release" at x, y)/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
-/// "cmd-shift"), in logical window pixels.
+/// "cmd-shift"; "capslock" with `on`), in logical window pixels.
 fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     draw_now(window, cx);
     let mods = req["mods"].as_str().unwrap_or("");
@@ -214,6 +214,12 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     };
     if req["cmd"] == "key" {
         let key = req["key"].as_str().unwrap_or("").to_string();
+        if key == "capslock" {
+            // Caps Lock turned on or off (`on`), as macOS reports it: a change of modifiers.
+            let capslock = Capslock { on: req["on"] == true };
+            window.dispatch_event(PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers, capslock }), cx);
+            return json!({"ok": true});
+        }
         let key_char = req["char"].as_str().map(String::from);
         let keystroke = Keystroke { modifiers, key, key_char };
         window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx);

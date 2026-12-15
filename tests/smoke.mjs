@@ -123,6 +123,17 @@ try {
   check(s.terminals[0].cwd.endsWith('/src'), `terminal folder follows cd (${s.terminals[0].cwd}, ${s.terminals[0].process})`);
   check(s.terminals[0].screen.includes('hello-from-tern'), 'terminal shows command output');
 
+  // Caps Lock types capitals (#30). macOS reports it as a change of modifiers, and the character a key
+  // reports stays lower case, so it is sent here as it comes from GPUI.
+  await send({ cmd: 'key', key: 'capslock', on: true });
+  for (const c of 'caps') await send({ cmd: 'key', key: c, char: c });
+  await send({ cmd: 'key', key: 'capslock', on: false });
+  for (const c of 'off') await send({ cmd: 'key', key: c, char: c });
+  s = await waitFor(send, (w) => w.terminals[0].screen.includes('CAPSoff'));
+  const typed = s.terminals[0].screen.split('\n').filter(Boolean).pop();
+  check(s.terminals[0].screen.includes('CAPSoff'), `Caps Lock types capitals, and typing goes back to lower case once it is off (${typed})`);
+  await send({ cmd: 'type', text: '\x15' }); // Ctrl+U: clear the line
+
   await send({ cmd: 'action', name: 'toggle_files' });
   s = await waitFor(send, (w) => w.files.includes('src'));
   check(s.panel === 'files' && s.files.includes('src') && s.files.includes('README.md'), 'Files panel lists the project');
