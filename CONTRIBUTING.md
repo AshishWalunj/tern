@@ -200,17 +200,25 @@ Installed copies of Tern update themselves from this repository's GitHub release
 within six hours (or at once from **Check for Updates…**). The Homebrew cask, the website's **Download** button
 (`Tern.dmg`) and `scripts/install.sh` always take the latest release too.
 
-**Every merge to `main` that changes the app is released by itself.** The Auto release workflow
-(`.github/workflows/auto-release.yml`) runs `scripts/auto-release.mjs`, which:
+**A maintainer releases by hand; merging to `main` releases nothing.** Many pull requests go in between two
+releases. To release what `main` holds, start the New release workflow (`.github/workflows/auto-release.yml`) from
+the repository's **Actions** tab (**Run workflow**, on `main`), or:
+
+```sh
+gh workflow run auto-release.yml -R Nirmitee-tech/tern                # the version step picked for you
+gh workflow run auto-release.yml -R Nirmitee-tech/tern -f bump=major  # or patch, minor
+```
+
+It runs `scripts/auto-release.mjs`, which:
 
 - releases only when the app changed since the last version (`src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `bin/`
-  or `scripts/bundle.sh`): a merge of docs, tests, the website or CI alone makes no release;
-- goes up a minor version when a `feat/` branch was merged since the last release (0.4.1 → 0.5.0), else a patch
-  version (0.4.1 → 0.4.2);
+  or `scripts/bundle.sh`): docs, tests, the website or CI alone make no release;
+- goes up the step you chose, or by default a minor version when a `feat/` branch was merged since the last
+  release (0.4.1 → 0.5.0), else a patch version (0.4.1 → 0.4.2);
 - sets the version in `Cargo.toml`, `Cargo.lock` and the website's description of the app, commits
   `Release vX.Y.Z`, tags it and pushes both. `node scripts/auto-release.mjs --dry-run` says what it would do.
 
-So never change the version in a pull request. For a major version, or to release by hand, run
+So never change the version in a pull request. To release from your own machine instead, run
 `scripts/release.sh 1.0.0` from an up-to-date `main`: it sets the version, commits, tags and pushes.
 
 The workflow pushes with a deploy key, because a push with GitHub's own workflow token starts no other workflow and

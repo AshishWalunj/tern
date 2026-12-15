@@ -80,7 +80,7 @@ it and open a new pull request.
 - A feature comes with an end-to-end test in `tests/` (driven through the control socket, `src/control.rs`), and new
   logic with unit tests.
 - Read `docs/history.md` before larger changes, and add a line to it for a decision others will wonder about.
-- Never change the version in `Cargo.toml` or `Cargo.lock`, and never tag or release: every merge that changes the
-  app is released by itself (`.github/workflows/auto-release.yml`).
+- Never change the version in `Cargo.toml` or `Cargo.lock`, and never tag or release: a maintainer releases by hand
+  with the New release workflow (`.github/workflows/auto-release.yml`).
 
 Where the code is: CONTRIBUTING.md, "How the code is laid out".

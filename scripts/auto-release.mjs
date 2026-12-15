@@ -1,23 +1,29 @@
 #!/usr/bin/env node
-// Makes the next version of Tern after a merge to main, so everyone gets it: the GitHub release is what the app's
-// updater, the Homebrew cask, the website's Tern.dmg button and scripts/install.sh all download.
-// .github/workflows/auto-release.yml runs it on every push to main and pushes what it made; the tag then starts
-// .github/workflows/release.yml, which builds Tern.app and publishes the release.
+// Makes the next version of Tern from main, so everyone gets it: the GitHub release is what the app's updater, the
+// Homebrew cask, the website's Tern.dmg button and scripts/install.sh all download.
+// .github/workflows/auto-release.yml runs it when someone starts that workflow by hand, and pushes what it made; the
+// tag then starts .github/workflows/release.yml, which builds Tern.app and publishes the release.
 //
 // It releases only when the app changed since the last version: src/, Cargo.toml, Cargo.lock, assets/, bin/ or
 // scripts/bundle.sh. Docs, tests, the website or CI alone would make everyone download the same app again.
-// The version goes up a minor step when a feat/ branch was merged since the last one (0.4.1 → 0.5.0), else a
-// patch step (0.4.1 → 0.4.2). For a major version, run scripts/release.sh by hand.
+// By default the version goes up a minor step when a feat/ branch was merged since the last one (0.4.1 → 0.5.0),
+// else a patch step (0.4.1 → 0.4.2); --bump=patch, minor or major picks the step instead.
 //
 // It sets the version in Cargo.toml, Cargo.lock and the website's description of the app, commits "Release vX.Y.Z"
 // and tags it. It pushes nothing.
 //
 //   node scripts/auto-release.mjs --dry-run    say what the next release would be, change nothing
 //   node scripts/auto-release.mjs              make the commit and the tag
+//   --bump=auto|patch|minor|major              the version step; auto (the default) as above
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 const dry = process.argv.includes('--dry-run');
+const bump = process.argv.find((a) => a.startsWith('--bump='))?.slice('--bump='.length) || 'auto';
+if (!['auto', 'patch', 'minor', 'major'].includes(bump)) {
+  console.error(`--bump is auto, patch, minor or major, not ${bump}.`);
+  process.exit(2);
+}
 const repo = process.env.GITHUB_REPOSITORY || 'Nirmitee-tech/tern';
 const APP = /^(src\/|assets\/|bin\/|Cargo\.toml$|Cargo\.lock$|scripts\/bundle\.sh$)/;
 
@@ -67,12 +73,14 @@ for (const sha of git('log', '--format=%H', `${lastTag}..HEAD`).split('\n').filt
   }
 }
 const feature = [...prs.values()].some((ref) => ref.startsWith('feat/'));
+const step = bump === 'auto' ? (feature ? 'minor' : 'patch') : bump;
 const [major, minor, patch] = parse(last);
-const next = feature ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
+const next = { major: `${major + 1}.0.0`, minor: `${major}.${minor + 1}.0`, patch: `${major}.${minor}.${patch + 1}` }[step];
 
 console.log(`Last version ${lastTag}; the app changed in ${app.length} file(s): ${app.slice(0, 8).join(', ')}${app.length > 8 ? ', …' : ''}`);
 console.log(`Pull requests since: ${prs.size ? [...prs].map(([n, ref]) => `#${n} (${ref})`).join(', ') : lookedUp ? 'none found' : 'unknown'}`);
-console.log(`Next version: ${next} (${feature ? 'a feature was merged: minor' : 'fixes only: patch'})`);
+const why = bump !== 'auto' ? `${step}, as asked` : feature ? 'a feature was merged: minor' : 'fixes only: patch';
+console.log(`Next version: ${next} (${why})`);
 output('version', next);
 if (dry) process.exit(0);
 

@@ -173,7 +173,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
     two (once while settled, at 1.5% CPU), which would fail a check at random. The first run on CircleCI's virtual
     M4 Pro (macOS 26.6.2) took 3 min 54 s, 1 min 56 s of it building from nothing: startup 0.95 s, idle 54 MB and
     0.2% CPU, every project open 69 MB, four hidden projects printing 0.7%, the burst 0.44 s, settled 86 MB.
-28. **Every merge that changes the app is released by itself** (2026-12-13). Asked for: a merge to main should
+28. **Every merge that changes the app is released by itself** (2026-12-13; started by hand since item 32). Asked for: a merge to main should
     become a version everyone gets, through the updater, Homebrew and the website's disk image, all of which take
     the latest GitHub release. `.github/workflows/auto-release.yml` runs `scripts/auto-release.mjs` on every push
     to main: when `src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `bin/` or `scripts/bundle.sh` changed since the
@@ -245,6 +245,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
     swing described under item 27), 0–0.1% CPU; four hidden projects printing 0.6% and 0.7%; the burst 0.86 s of
     CPU before and 0.85–0.89 s after; settled 113–122 MB and 112–126 MB. Two earlier runs of `main` read the burst
     as 0.01 s, too low to be one, and are left out of that figure. Release binary 24 KB larger.
+32. **Releases are started by hand** (2026-12-15). Undoes the trigger of item 28: every merge that
+    changed the app became a version everyone downloaded, and many pull requests go in between two releases that
+    are worth shipping. `.github/workflows/auto-release.yml` (now named New release) runs only from **Run
+    workflow** on `main` or `gh workflow run`, with a `bump` choice: `auto` keeps item 28's rule (minor when a
+    `feat/` branch was merged, else patch), or `patch`, `minor` or `major`, so a major version no longer needs
+    `scripts/release.sh`. The rest of item 28 stands: no release when the app didn't change, the deploy key, the
+    tag starting `release.yml`.
 
 ## Decisions and why
 

@@ -1,22 +1,29 @@
-name: Auto release
+name: New release
 
-# Every merge to main that changes the app becomes a new version for everyone: Tern's updater, the Homebrew cask
-# (Casks/tern.rb), the website's Tern.dmg button and scripts/install.sh all take the latest GitHub release.
-# scripts/auto-release.mjs picks the version (a feat/ branch merged: minor, else patch) and commits
+# Run by hand, from the Actions tab or `gh workflow run auto-release.yml -R Nirmitee-tech/tern`, when main holds
+# changes worth shipping: many pull requests go in between two releases, so a merge alone releases nothing.
+# A release reaches everyone: Tern's updater, the Homebrew cask (Casks/tern.rb), the website's Tern.dmg button and
+# scripts/install.sh all take the latest GitHub release.
+# scripts/auto-release.mjs picks the version (by default a feat/ branch merged: minor, else patch) and commits
 # "Release vX.Y.Z" with its tag. Pushing the tag starts release.yml, which builds Tern.app and publishes it.
 #
 # It pushes with a deploy key, the RELEASE_DEPLOY_KEY secret of the "release" environment, not with GITHUB_TOKEN:
 # a push made with GITHUB_TOKEN starts no other workflow, so release.yml would never run, and a deploy key can be
 # put on the bypass list of main's protection while GITHUB_TOKEN can't.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version step (auto is minor when a feat/ branch was merged since the last release, else patch)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
 
 permissions:
   contents: read
   pull-requests: read
 
-# One release at a time: two quick merges make two releases in turn, or one when the first already took both.
+# One release at a time.
 concurrency:
   group: auto-release
   cancel-in-progress: false
@@ -24,8 +31,8 @@ concurrency:
 jobs:
   decide:
     name: Anything to release?
-    # The release commit lands on main too, and has nothing new to release.
-    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') }}
+    # Releases come from main only; run from another branch, the workflow would still release main, confusingly.
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.next.outputs.version }}
@@ -38,7 +45,8 @@ jobs:
       - id: next
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/auto-release.mjs --dry-run
+          BUMP: ${{ inputs.bump }}
+        run: node scripts/auto-release.mjs --dry-run --bump="$BUMP"
 
   release:
     name: Release v${{ needs.decide.outputs.version }}
@@ -64,10 +72,11 @@ jobs:
         id: next
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          node scripts/auto-release.mjs
+          node scripts/auto-release.mjs --bump="$BUMP"
       - name: Push them, which starts the build
         # Empty when main moved on and a release already took everything.
         if: ${{ steps.next.outputs.version != '' }}
