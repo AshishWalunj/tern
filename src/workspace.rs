@@ -844,16 +844,17 @@ impl WorkspaceView {
         }
     }
 
-    /// Open a terminal after the active one, with `dir` as its own project.
+    /// Open a terminal with `dir` as its own project, after the last terminal in no group.
     fn new_terminal_at(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        let at = self.active.map(|a| a + 1).unwrap_or(self.terminals.len());
+        let at = self.project_end(&None, cx);
         self.add_terminal(dir, None, None, at, cx);
     }
 
-    /// Open a terminal in `dir` after the active one, in the active terminal's project and
-    /// optionally a group, and show it.
+    /// Open a terminal in `dir`, in the active terminal's project and optionally a group, and show
+    /// it. It goes after the group's last terminal, not after the active one, so the tabs people
+    /// already have keep their order.
     fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) {
-        let at = self.active.map(|a| a + 1).unwrap_or(self.terminals.len());
+        let at = self.project_end(&group, cx);
         let project = self.active.and_then(|i| self.terminals.get(i)).map(|t| t.read(cx).root());
         self.add_terminal(dir, project, group, at, cx);
     }
@@ -887,7 +888,7 @@ impl WorkspaceView {
         };
         match place {
             Some((root, group)) => {
-                let at = self.project_members(&group, cx).last().map(|&i| i + 1).unwrap_or(self.terminals.len());
+                let at = self.project_end(&group, cx);
                 self.add_terminal(dir, Some(root), group, at, cx);
             }
             None => self.new_terminal_in(dir, None, cx),
@@ -1118,7 +1119,7 @@ impl WorkspaceView {
         let shown = self.project_tab(&project, cx).map(|i| self.terminals[i].read(cx));
         let dir = shown.map(|t| t.info.cwd.clone()).unwrap_or_else(|| self.current_dir(cx));
         let folder = shown.map(|t| t.root());
-        let at = self.project_members(&project, cx).last().map(|&i| i + 1).unwrap_or(self.terminals.len());
+        let at = self.project_end(&project, cx);
         self.add_terminal(dir, folder, project, at, cx);
     }
 
@@ -1192,6 +1193,11 @@ impl WorkspaceView {
     /// Positions of a project's terminals in the list.
     fn project_members(&self, project: &Option<String>, cx: &App) -> Vec<usize> {
         (0..self.terminals.len()).filter(|&i| &self.terminals[i].read(cx).state.group == project).collect()
+    }
+
+    /// Where a new terminal in a project goes: after the project's last one.
+    fn project_end(&self, project: &Option<String>, cx: &App) -> usize {
+        arrange::after_last(&self.project_members(project, cx), self.terminals.len())
     }
 
     /// The terminal a project shows: the one last shown in it, else its first.
@@ -2148,6 +2154,8 @@ impl WorkspaceView {
                 let name = req["name"].as_str().unwrap_or("");
                 match name {
                     "new_terminal" => self.on_new_terminal(&NewTerminal, window, cx),
+                    // New terminal in folder, with `path` as the folder its picker would return.
+                    "new_terminal_in_folder" => self.new_terminal_at(PathBuf::from(req["path"].as_str().unwrap_or("")), cx),
                     "new_text_file" => self.on_new_text_file(&NewTextFile, window, cx),
                     "toggle_files" => self.toggle_panel(Panel::Files, window, cx),
                     "toggle_git" => self.toggle_panel(Panel::Git, window, cx),

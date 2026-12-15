@@ -44,6 +44,12 @@ pub fn move_to(n: usize, moving: &[usize], to: Option<(usize, bool)>) -> Vec<usi
     rest[..at].iter().chain(moving).chain(&rest[at..]).copied().collect()
 }
 
+/// The place just after the last of `members` (positions in a list of `n`), or the end when there
+/// are none: where a new terminal joins its project.
+pub fn after_last(members: &[usize], n: usize) -> usize {
+    members.iter().max().map_or(n, |&i| i + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +73,13 @@ mod tests {
         let s = slots(&[("s", "a"), ("s", "a"), ("s", "b"), ("", "c"), ("", "")]);
         assert_eq!(tidy(&s), vec![0, 1, 2, 3, 4]);
         assert_eq!(tidy(&[]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_new_terminal_goes_after_its_projects_last_one() {
+        assert_eq!(after_last(&[0, 1, 2], 5), 3, "after the last, whichever is active");
+        assert_eq!(after_last(&[3, 4], 5), 5);
+        assert_eq!(after_last(&[], 5), 5, "a project with no terminals: the end");
     }
 
     #[test]
