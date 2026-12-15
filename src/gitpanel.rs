@@ -1,9 +1,9 @@
 //! The Git panel for the active terminal's repository. Changes: a commit message box with Commit and
 //! Commit & Push, then every changed file in one list or folder tree. Click a file to see its changes.
 //! Hover a file to stage, unstage or revert it. History: commits of every branch with a graph; click a
-//! commit for its files, and a file for what the commit changed in it. In a workspace each repository's
-//! panel is drawn as a block instead (see repos.rs): a row with its name, branch, pull and push, and
-//! its changes under it.
+//! commit for its files (in the same list or tree), and a file for what the commit changed in it. In a
+//! workspace each repository's panel is drawn as a block instead (see repos.rs): a row with its name,
+//! branch, pull and push, and its changes under it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,18 +64,28 @@ struct History {
 }
 
 /// One row of the history list.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq)]
 enum HistoryRow {
     Commit(usize),
-    /// A file changed by the open commit: (commit, file).
+    /// A file changed by the open commit, shown as a list: (commit, file).
     File(usize, usize),
+    /// A folder or file of the open commit's files, shown as a tree: (commit, row).
+    Tree(usize, TreeItem),
     /// The open commit's files are being read.
     Loading(usize),
     More,
 }
 
+/// The rows under an open commit: its files as one list, or as a folder tree like Changes.
+fn commit_file_rows(commit: usize, files: &[FileStatus], tree: bool, is_closed: &dyn Fn(&str) -> bool) -> Vec<HistoryRow> {
+    if !tree {
+        return (0..files.len()).map(|f| HistoryRow::File(commit, f)).collect();
+    }
+    file_tree(files, is_closed).into_iter().map(|item| HistoryRow::Tree(commit, item)).collect()
+}
+
 /// One row of the folder tree of changed files.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum TreeItem {
     Dir { path: String, label: String, depth: usize, open: bool },
     File { ix: usize, depth: usize },
@@ -172,6 +182,9 @@ pub struct GitPanel {
     history_loading: bool,
     /// The commit whose files are shown, and its files once read.
     open_commit: Option<(String, Option<Vec<FileStatus>>)>,
+    /// Folders closed in the open commit's tree, apart from Changes' so closing one doesn't close the
+    /// other. Each commit opens with every folder open.
+    closed_commit_dirs: HashSet<String>,
     /// Drawn as one block of a workspace's Git panel, and whether its changes are folded away.
     block: bool,
     folded: bool,
@@ -277,6 +290,7 @@ impl GitPanel {
             history_limit: HISTORY_PAGE,
             history_loading: false,
             open_commit: None,
+            closed_commit_dirs: HashSet::new(),
             block: false,
             folded: false,
             _subs: subs,
@@ -674,6 +688,7 @@ impl GitPanel {
             return;
         }
         self.open_commit = Some((commit.hash.clone(), None));
+        self.closed_commit_dirs.clear();
         cx.notify();
         let root = h.root.clone();
         let task = cx.background_spawn(async move { git::commit_files(&root, &commit) });
@@ -691,9 +706,17 @@ impl GitPanel {
         .detach();
     }
 
+    fn toggle_commit_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.closed_commit_dirs.remove(&path) {
+            self.closed_commit_dirs.insert(path);
+        }
+        cx.notify();
+    }
+
     fn history_rows(&self) -> Vec<HistoryRow> {
         let Some(h) = &self.history else { return vec![] };
         let mut rows = Vec::with_capacity(h.commits.len() + 1);
+        let closed = |p: &str| self.closed_commit_dirs.contains(p);
         for (i, commit) in h.commits.iter().enumerate() {
             rows.push(HistoryRow::Commit(i));
             if let Some((hash, files)) = &self.open_commit
@@ -701,7 +724,7 @@ impl GitPanel {
             {
                 match files {
                     None => rows.push(HistoryRow::Loading(i)),
-                    Some(files) => rows.extend((0..files.len()).map(|f| HistoryRow::File(i, f))),
+                    Some(files) => rows.extend(commit_file_rows(i, files, self.tree, &closed)),
                 }
             }
         }
@@ -717,7 +740,7 @@ impl GitPanel {
         let now = now_secs();
         range
             .filter_map(|r| {
-                Some(match *rows.get(r)? {
+                Some(match rows.get(r)?.clone() {
                     HistoryRow::Commit(i) => {
                         let commit = &h.commits[i];
                         let open = self.open_commit.as_ref().is_some_and(|(hash, _)| *hash == commit.hash);
@@ -756,45 +779,29 @@ impl GitPanel {
                             .child(div().flex_none().pl(px(8.)).text_size(px(11.)).text_color(c(theme::FAINT)).child(short_age(commit.time, now)))
                             .into_any_element()
                     }
-                    HistoryRow::File(i, f) => {
-                        let Some((_, Some(files))) = &self.open_commit else { return None };
-                        let file = files.get(f)?.clone();
-                        let (dir, name) = split_path(&file.path);
-                        let code = file.index;
-                        let (root, commit) = (h.root.clone(), h.commits[i].clone());
-                        let tip = match &file.orig_path {
-                            Some(orig) => format!("{}: {} → {}", code.describe(), orig, file.path),
-                            None => format!("{}: {}", code.describe(), file.path),
-                        };
-                        div()
-                            .id(("hist-file", r))
-                            .h(px(ROW_H))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .pr(px(10.))
-                            .bg(ca(theme::RAISED, 0.5))
-                            .hover(|s| s.bg(c(theme::HOVER)))
-                            .tooltip(ui::tooltip(tip))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(GitPanelEvent::OpenCommitDiff { root: root.clone(), commit: commit.clone(), file: file.clone() })
-                            }))
-                            .child(graph_cell(None, false).below(&h.graph[i].below).pad(18.))
-                            .child(
-                                div()
-                                    .w(px(10.))
-                                    .flex_none()
-                                    .font_family("Menlo")
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(code_color(code))
-                                    .child(code.letter()),
-                            )
-                            .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(px(12.5)).child(name))
-                            .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(c(theme::FAINT)).child(dir))
-                            .into_any_element()
-                    }
+                    HistoryRow::File(i, f) => self.commit_file_row(r, i, f, None, cx)?,
+                    HistoryRow::Tree(i, TreeItem::File { ix, depth }) => self.commit_file_row(r, i, ix, Some(depth), cx)?,
+                    HistoryRow::Tree(i, TreeItem::Dir { path, label, depth, open }) => div()
+                        .id(("hist-dir", r))
+                        .h(px(ROW_H))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .pr(px(10.))
+                        .bg(ca(theme::RAISED, 0.5))
+                        .hover(|s| s.bg(c(theme::HOVER)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_commit_dir(path.clone(), cx)))
+                        .child(graph_cell(None, false).below(&h.graph.get(i)?.below).pad(18. + 14. * depth as f32))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .flex_none()
+                                .text_color(c(theme::FAINT))
+                                .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(c(theme::TEXT_SOFT)).child(label))
+                        .into_any_element(),
                     HistoryRow::Loading(i) => div()
                         .h(px(ROW_H))
                         .flex()
@@ -817,6 +824,52 @@ impl GitPanel {
                 })
             })
             .collect()
+    }
+
+    /// A file the open commit changed (the `f`th); a click shows what the commit changed in it. In the
+    /// tree (`depth`), it lines up with the folders beside it and its folder isn't repeated.
+    fn commit_file_row(&self, r: usize, i: usize, f: usize, depth: Option<usize>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (Some(h), Some((_, Some(files)))) = (&self.history, &self.open_commit) else { return None };
+        let file = files.get(f)?.clone();
+        let (dir, name) = split_path(&file.path);
+        let code = file.index;
+        let (root, commit) = (h.root.clone(), h.commits.get(i)?.clone());
+        let tip = match &file.orig_path {
+            Some(orig) => format!("{}: {} → {}", code.describe(), orig, file.path),
+            None => format!("{}: {}", code.describe(), file.path),
+        };
+        Some(
+            div()
+                .id(("hist-file", r))
+                .h(px(ROW_H))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pr(px(10.))
+                .bg(ca(theme::RAISED, 0.5))
+                .hover(|s| s.bg(c(theme::HOVER)))
+                .tooltip(ui::tooltip(tip))
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(GitPanelEvent::OpenCommitDiff { root: root.clone(), commit: commit.clone(), file: file.clone() })),
+                )
+                // A folder's name starts 20 past its indent (chevron and gap), a file's letter 8 past (the
+                // gap): 12 more lines a file up with the folders beside it.
+                .child(graph_cell(None, false).below(&h.graph.get(i)?.below).pad(depth.map_or(18., |d| 30. + 14. * d as f32)))
+                .child(
+                    div()
+                        .w(px(10.))
+                        .flex_none()
+                        .font_family("Menlo")
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(code_color(code))
+                        .child(code.letter()),
+                )
+                .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(px(12.5)).child(name))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(c(theme::FAINT)).when(depth.is_none(), |d| d.child(dir)))
+                .into_any_element(),
+        )
     }
 
     // ---------- changes ----------
@@ -1315,6 +1368,11 @@ impl GitPanel {
                         Some((_, Some(files))) => format!("    {} {}", files[f].index.letter(), files[f].path),
                         _ => String::new(),
                     },
+                    HistoryRow::Tree(_, TreeItem::Dir { label, depth, .. }) => format!("    {}{label}/", "  ".repeat(depth)),
+                    HistoryRow::Tree(_, TreeItem::File { ix, depth }) => match &self.open_commit {
+                        Some((_, Some(files))) => format!("    {}{} {}", "  ".repeat(depth), files[ix].index.letter(), split_path(&files[ix].path).1),
+                        _ => String::new(),
+                    },
                     HistoryRow::Loading(_) => "    …".into(),
                     HistoryRow::More => "more".into(),
                 })
@@ -1351,7 +1409,8 @@ impl GitPanel {
     }
 
     /// Test hooks: "tab" ("changes"/"history"), "tree" (true/false), "dir" (folder path), "commit"
-    /// (row index of a commit), "commit_file" (file index of the open commit), "more"; changes:
+    /// (row index of a commit), "commit_file" (file index of the open commit), "commit_dir" (folder path
+    /// in the open commit's tree), "more"; changes:
     /// "stage", "unstage", "discard" (a path; discarding does not ask), "stage_all", "unstage_all",
     /// "message" (text), "commit_changes" (true to push too), "push", "pull", "refresh" (as the Refresh
     /// button: fetch too).
@@ -1390,6 +1449,7 @@ impl GitPanel {
                     cx.emit(GitPanelEvent::OpenCommitDiff { root: h.root.clone(), commit, file });
                 }
             }
+            "commit_dir" => self.toggle_commit_dir(arg.as_str().unwrap_or("").to_string(), cx),
             "more" => self.show_more(cx),
             _ => {}
         }
@@ -1642,7 +1702,8 @@ impl Render for GitPanel {
                     .flex()
                     .flex_none()
                     .gap(px(1.))
-                    .when(in_repo && self.tab == Tab::Changes, |d| {
+                    // One choice for both tabs: changed files and a commit's files.
+                    .when(in_repo, |d| {
                         d.child(
                             icon_button(
                                 "git-view",
@@ -1733,6 +1794,31 @@ mod tests {
         let closed = file_tree(&files, &|p| p == "src");
         assert!(closed.contains(&TreeItem::Dir { path: "src".into(), label: "src".into(), depth: 0, open: false }));
         assert!(!closed.iter().any(|t| matches!(t, TreeItem::File { ix: 1 | 2, .. })));
+    }
+
+    #[test]
+    fn a_commits_files_as_a_list_or_a_tree() {
+        use super::{HistoryRow, commit_file_rows};
+        let files = [file("src/app.rs"), file("src/ui/button.rs"), file("README.md")];
+        assert_eq!(commit_file_rows(4, &files, false, &|_| false), vec![HistoryRow::File(4, 0), HistoryRow::File(4, 1), HistoryRow::File(4, 2)]);
+        assert_eq!(
+            commit_file_rows(4, &files, true, &|_| false),
+            vec![
+                HistoryRow::Tree(4, TreeItem::Dir { path: "src".into(), label: "src".into(), depth: 0, open: true }),
+                HistoryRow::Tree(4, TreeItem::Dir { path: "src/ui".into(), label: "ui".into(), depth: 1, open: true }),
+                HistoryRow::Tree(4, TreeItem::File { ix: 1, depth: 2 }),
+                HistoryRow::Tree(4, TreeItem::File { ix: 0, depth: 1 }),
+                HistoryRow::Tree(4, TreeItem::File { ix: 2, depth: 0 }),
+            ]
+        );
+        // A closed folder keeps its row and hides what is in it.
+        assert_eq!(
+            commit_file_rows(4, &files, true, &|p| p == "src"),
+            vec![
+                HistoryRow::Tree(4, TreeItem::Dir { path: "src".into(), label: "src".into(), depth: 0, open: false }),
+                HistoryRow::Tree(4, TreeItem::File { ix: 2, depth: 0 }),
+            ]
+        );
     }
 
     #[test]

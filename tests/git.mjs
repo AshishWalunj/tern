@@ -33,6 +33,9 @@ const write = (f, text) => {
 };
 git('init', '-q', '-b', 'main');
 write('README.md', '# Repo\n');
+write('docs/guide/intro.md', 'intro\n');
+write('src/lib/math.ts', 'export const two = 2;\n');
+write('src/main.ts', 'main();\n');
 git('add', '.'); git('commit', '-q', '-m', 'First commit');
 git('switch', '-q', '-c', 'feature');
 write('src/feature.ts', 'export const on = true;\n');
@@ -129,6 +132,7 @@ try {
   await shot('git-2-history.png');
 
   // A commit's files, and its diff.
+  await send({ cmd: 'git', op: 'tree', value: false });
   const featureIx = hist.findIndex((r) => r.includes('Add feature'));
   await send({ cmd: 'git', op: 'commit', value: featureIx });
   s = await waitFor((w) => w.gitRows.some((r) => r.startsWith('    ') && r.trim() !== '…'));
@@ -137,6 +141,33 @@ try {
   s = await waitFor((w) => w.tabs.includes('diff:feature.ts'));
   check(s.tabs.includes('diff:feature.ts'), `clicking one opens what the commit changed in it (${s.tabs})`);
   await shot('git-3-commit-diff.png');
+
+  // A commit's files as a list, then as a tree like Changes, with the same commit still open.
+  const firstIx = hist.findIndex((r) => r.includes('First commit'));
+  await send({ cmd: 'git', op: 'commit', value: firstIx });
+  s = await waitFor((w) => w.gitRows.length === hist.length + 4);
+  const commitFiles = (w) => JSON.stringify(w.gitRows.slice(firstIx + 1));
+  check(
+    commitFiles(s) === JSON.stringify(['    A README.md', '    A docs/guide/intro.md', '    A src/lib/math.ts', '    A src/main.ts']),
+    `a commit's files as one list (${commitFiles(s)})`,
+  );
+  await send({ cmd: 'git', op: 'tree', value: true });
+  s = await state();
+  check(
+    commitFiles(s) === JSON.stringify(['    docs/guide/', '      A intro.md', '    src/', '      lib/', '        A math.ts', '      A main.ts', '    A README.md']) && s.gitRows[firstIx].includes('First commit'),
+    `the same commit's files as a tree, single-folder chains joined (${commitFiles(s)})`,
+  );
+  await shot('git-3b-commit-tree.png');
+  await send({ cmd: 'git', op: 'commit_dir', value: 'src' });
+  s = await state();
+  check(commitFiles(s) === JSON.stringify(['    docs/guide/', '      A intro.md', '    src/', '    A README.md']), `closing a folder of the commit hides its files (${commitFiles(s)})`);
+  await send({ cmd: 'git', op: 'commit_file', value: 1 });
+  s = await waitFor((w) => w.tabs.includes('diff:intro.md'));
+  check(s.tabs.includes('diff:intro.md'), `a file in the tree opens what the commit changed in it (${s.tabs})`);
+  await send({ cmd: 'git', op: 'tab', value: 'changes' });
+  s = await state();
+  check(rows(s).includes('"  util/","  feature.ts (staged)"'), `a folder closed in Changes stays closed there, apart from the commit's (${rows(s)})`);
+  await send({ cmd: 'git', op: 'tab', value: 'history' });
 
   // Switching branches: refused while a change is in the way, then done.
   await send({ cmd: 'branch', op: 'open', value: true });

@@ -158,7 +158,7 @@ their history. How both comparisons were measured, and how to run them yourself,
   in open diffs and in the file browser, with no refresh. Paths .gitignore leaves out (such as `target/` or
   `node_modules/`) are skipped, so a build costs nothing.
 - **History**: the commits of every branch with a graph, branch and tag labels, and their age. Click a commit for
-  the files it changed, and a file for what that commit changed in it.
+  the files it changed, as a list or a folder tree like Changes, and a file for what that commit changed in it.
 - **Branch switcher** at the top right: find a branch and switch to it. A remote branch becomes a local branch that
   tracks it. If git refuses, for example because your changes would be overwritten, you see git's reason.
 

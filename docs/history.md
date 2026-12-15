@@ -252,6 +252,17 @@ Scope rule: few features. A new feature has to serve one of the four above.
     `feat/` branch was merged, else patch), or `patch`, `minor` or `major`, so a major version no longer needs
     `scripts/release.sh`. The rest of item 28 stands: no release when the app didn't change, the deploy key, the
     tag starting `release.yml`.
+33. **A commit's files as a list or a tree** (2026-12-15, issue #39). History listed the files of an open commit
+    only as one list, while Changes could show them by folder. The header's list/tree button now shows on both tabs
+    and sets both, saved with the workspace as before. A commit's folders fold like Changes' (`file_tree`, single
+    folder chains joined), are closed apart from Changes' and all open again with the next commit; a file still
+    opens what the commit changed in it, and switching keeps the commit open. Measured with
+    `tests/bench-projects.mjs` on an M4 Pro (release builds, three runs of `main` and three of this change; the
+    benchmark opens no commit, so it measures that nothing else changed): idle 81–84 MB and 0.2–0.5% CPU before, 68–84
+    MB and 0–0.6% after, leaving out one run of this change that read 198 MB (its readings swung between 100 and 198
+    MB within the run, as `main`'s swing between 82 and 182); every project open 104–111 MB before and 64–111 MB
+    after, 0–0.3% CPU both; four hidden projects printing 0.3–1.3% and 0.2–0.6%; the burst 0.51–0.93 s of CPU before
+    and 0.76–1.12 s after; settled 112–131 MB and 99–126 MB. Release binary 18 KB larger.
 
 ## Decisions and why
 
@@ -286,6 +297,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | A new text file is untitled until saved: ⌘S asks where, closing it with text asks first | Asked for (2026-12-10): somewhere to paste text and read it, as other editors have. Asked whether it should outlive Tern, the user chose "like a new file in other IDEs". It lives in the project's editor, is not written to `state.json`, and counts as unsaved when Tern or the window closes. Saved, it becomes that file, coloured for its name. |
 | What runs in a project is drawn in that project's colour, not the accent | Reported (2026-12-10): with a red project shown, a blue project's row turned red too, because its running program was drawn in the accent, which is the shown project's colour. The accent stays for what belongs to the shown project only (the cursor, the active marker). |
 | History lists every branch, remote branch and tag (not the stash), 300 commits at a time | "See all the commits and branches"; 300 reads in about 0.2 s on a repository with 2,500 commits. |
+| One list/tree choice for Changes and a commit's files in History | Issue #39 asked for the same toggle in both. One button in the header, shown on both tabs, is one fewer setting to save and to explain; folders closed in a commit are kept apart, because a commit's folders are not Changes' folders. |
 | Graph lanes are kept in place (no shifting) and freed slots reused; past 10 lanes they share the last, drawn faint | A real repository needed 38 lanes; folding keeps every commit's dot without a graph wider than the panel. |
 | Each history row is as wide as its own lanes | A fixed width set by the widest row pushed most commit messages far right. |
 | A remote branch label is left out when its local branch is on the same commit | Two labels for one branch crowded out the message; ahead/behind already shows in the panel header. |
