@@ -1,7 +1,8 @@
 // Checks the updater through the control socket (TERN_TEST=1) against a release made on disk: the release is
 // offered after the automatic check, "Later" hides it, a manual check says when Tern is up to date, a download
 // that doesn't match its checksum is refused and leaves the app alone, Retry installs it in place of the app,
-// and Restart quits and opens the new app.
+// and Restart, clicked on the card or the Settings page, asks about running programs and unsaved files, then
+// quits and opens the new app.
 // TERN_UPDATE_URL points the updater at the fake release and TERN_UPDATE_APP at a fake installed app.
 // Build first: cargo build --features test-support   Usage: node tests/update.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
@@ -152,8 +153,64 @@ try {
   await shot('update-5-settings.png');
   await send({ cmd: 'settings_page', op: 'close' });
 
-  // Restart quits Tern and opens the new app.
-  await send({ cmd: 'update', op: 'restart' });
+  // Restart, clicked as you click it: the click arrives while its window is busy with it, and the
+  // questions Restart asks must still show (#34). Tests see them in the window, not as macOS sheets.
+  const state = () => send({ cmd: 'state' });
+  const waitState = async (pred, ms = 6000) => {
+    const t0 = Date.now();
+    let s;
+    while (Date.now() - t0 < ms) {
+      s = await state();
+      if (pred(s)) return s;
+      await sleep(100);
+    }
+    return s;
+  };
+  const click = (p) => send({ cmd: 'mouse', kind: 'click', x: p.x, y: p.y });
+  const CARD_RESTART = { x: 72, y: 805 }; // the card's button, above the settings button
+  const PAGE_RESTART = { x: 854, y: 209 }; // Settings > Updates
+  const running = () => child.exitCode === null && child.signalCode === null;
+  const program = (s) => s.workspaces[0]?.terminals[0]?.process;
+
+  // On the card, with a program running in a terminal: it asks first, and "Later" leaves Tern running.
+  await send({ cmd: 'type', text: 'sleep 600\r' });
+  let s = await waitState((s) => program(s) === 'sleep', 10000);
+  check(program(s) === 'sleep', `a program runs in the terminal (${program(s)}: ${JSON.stringify(s.workspaces[0]?.terminals[0]?.screen?.trim().slice(-80))})`);
+  await click(CARD_RESTART);
+  s = await waitState((s) => s.prompt);
+  check(s.prompt?.message === 'Restart Tern to finish updating?' && /sleep/.test(s.prompt?.detail ?? ''), `Restart on the card asks first while a program runs (${JSON.stringify(s.prompt)})`);
+  await send({ cmd: 'prompt', answer: 'Later' });
+  await sleep(500);
+  s = await state();
+  check(!s.prompt && running() && s.update.status === 'ready', `"Later" leaves Tern running (${JSON.stringify(s.prompt)})`);
+
+  // On the Settings page, with a file unsaved too: Restart asks about the program, then about the file.
+  const notes = path.join(work, 'notes.md');
+  fs.writeFileSync(notes, 'notes\n');
+  await send({ cmd: 'open', path: notes });
+  await send({ cmd: 'editor_set', text: 'changed, not saved\n' });
+  s = await waitState((s) => s.workspaces[0].activeDirty);
+  check(s.workspaces[0].activeDirty, 'a file has unsaved changes');
+  await send({ cmd: 'settings_page', op: 'open' });
+  await send({ cmd: 'settings_page', op: 'section', value: 'updates' });
+  await click(PAGE_RESTART);
+  s = await waitState((s) => s.prompt);
+  check(s.prompt?.message === 'Restart Tern to finish updating?', `Restart on the Settings page asks first (${JSON.stringify(s.prompt)})`);
+  await send({ cmd: 'prompt', answer: 'Restart' });
+  s = await waitState((s) => s.prompt?.message === 'A file has unsaved changes.');
+  check(s.prompt?.message === 'A file has unsaved changes.', `then about the unsaved file (${JSON.stringify(s.prompt)})`);
+  await send({ cmd: 'prompt', answer: 'Cancel' });
+  await sleep(500);
+  check(running() && fs.readFileSync(notes, 'utf8') === 'notes\n', 'Cancel leaves Tern running and the file as it was');
+
+  // With the program ended, Restart asks only about the file; quitting without saving opens the new app.
+  await send({ cmd: 'type', text: '\x03' });
+  s = await waitState((s) => !program(s));
+  check(!program(s), `the program has ended (${program(s)})`);
+  await click(PAGE_RESTART);
+  s = await waitState((s) => s.prompt);
+  check(s.prompt?.message === 'A file has unsaved changes.', `Restart asks about the unsaved file (${JSON.stringify(s.prompt)})`);
+  await send({ cmd: 'prompt', answer: 'Quit without saving' });
   const code = await Promise.race([exited.then(() => 'exited'), sleep(8000).then(() => 'still running')]);
   check(code === 'exited', `Restart quits Tern (${code})`);
   for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await sleep(200);

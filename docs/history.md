@@ -402,6 +402,13 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   workspace's title bar pads by 9 instead, so the sidebar button sits over the collapsed project list
   (`tests/fullscreen.mjs`).
 
+- Restart after an update did nothing when a program was running in a terminal or a file was unsaved (issue #34),
+  and ⌘Q did nothing with a file unsaved: the question they ask was put to the window through its handle, from
+  inside that window's own click or key handling, where GPUI can't update it again, and the error was dropped. The
+  questions are now asked once the event is handled (`cx.defer`). The test socket's `Restart` skipped the click, so
+  it never showed; in tests, questions are now drawn in the window and answered through the socket
+  (`tests/update.mjs`).
+
 ## Left out on purpose
 
 - Search across the editor tabs on the right: declined.

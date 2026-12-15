@@ -57,6 +57,9 @@ pub fn start(cx: &mut App) {
         }
     });
     let testing = std::env::var_os("TERN_TEST").is_some();
+    if testing {
+        record_prompts(cx);
+    }
     cx.spawn(async move |cx| {
         while let Some((req, reply)) = rx.next().await {
             let resp = cx.update(|cx| handle(&req, testing, cx));
@@ -108,8 +111,9 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 windows.push(state);
             }
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
-            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx)})
+            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "prompt": prompt_state(cx)})
         }
+        "prompt" => answer_prompt(req["answer"].as_str().unwrap_or(""), cx),
         "settings" => {
             // Settings as the menus change them: "theme" (dark/light/system), "detail"
             // (folder/branch/program, toggled), "projects" (left/top), "workspaces" (on/off),
@@ -257,6 +261,68 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
 /// last drawn frame, and a test window behind other windows may not have drawn the latest changes yet.
 fn draw_now(window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
+}
+
+// ---------- questions Tern asks, in tests ----------
+
+/// In tests, a question Tern asks (restart now? quit without saving?) is put in its window rather
+/// than in a macOS sheet, which a test can neither see nor answer. It is noted here until it is
+/// answered: `state` shows it and `prompt` answers it.
+#[derive(Default)]
+struct TestPrompts(Vec<TestPrompt>);
+
+impl Global for TestPrompts {}
+
+struct TestPrompt {
+    message: String,
+    detail: Option<String>,
+    answers: Vec<String>,
+    view: Entity<PromptCover>,
+}
+
+/// Covers the window while a question is open, as a sheet does, so clicks don't reach what is under it.
+struct PromptCover {
+    focus: FocusHandle,
+}
+
+impl EventEmitter<PromptResponse> for PromptCover {}
+
+impl Focusable for PromptCover {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for PromptCover {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().track_focus(&self.focus).occlude()
+    }
+}
+
+fn record_prompts(cx: &mut App) {
+    cx.set_global(TestPrompts::default());
+    cx.set_prompt_builder(|_, message: &str, detail: Option<&str>, answers: &[PromptButton], handle: PromptHandle, window: &mut Window, cx: &mut App| {
+        let view = cx.new(|cx| PromptCover { focus: cx.focus_handle() });
+        let answers = answers.iter().map(|a| a.label().to_string()).collect();
+        cx.global_mut::<TestPrompts>().0.push(TestPrompt { message: message.into(), detail: detail.map(Into::into), answers, view: view.clone() });
+        handle.with_view(view, window, cx)
+    });
+}
+
+fn prompt_state(cx: &App) -> Value {
+    let open = cx.try_global::<TestPrompts>().and_then(|p| p.0.last());
+    open.map_or(Value::Null, |p| json!({"message": p.message, "detail": p.detail, "answers": p.answers}))
+}
+
+/// Press the button labelled `answer` in the open question.
+fn answer_prompt(answer: &str, cx: &mut App) -> Value {
+    let Some(prompts) = cx.try_global::<TestPrompts>() else { return json!({"error": "no question is open"}) };
+    let Some(open) = prompts.0.last() else { return json!({"error": "no question is open"}) };
+    let Some(ix) = open.answers.iter().position(|a| a == answer) else { return json!({"error": format!("no {answer:?} in {:?}", open.answers)}) };
+    let view = open.view.clone();
+    cx.global_mut::<TestPrompts>().0.pop();
+    view.update(cx, |_, cx| cx.emit(PromptResponse(ix)));
+    json!({"ok": true})
 }
 
 #[cfg(feature = "test-support")]

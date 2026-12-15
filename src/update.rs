@@ -212,14 +212,18 @@ pub fn restart(cx: &mut App) {
         running.join(", "),
         if running.len() == 1 { "is" } else { "are" }
     );
-    let _ = handle.update(cx, |_, window, cx| {
-        let answer = window.prompt(PromptLevel::Warning, "Restart Tern to finish updating?", Some(&detail), &["Restart", "Later"], cx);
-        cx.spawn(async move |cx| {
-            if answer.await == Ok(0) {
-                cx.update(|cx| crate::app::quit_then_open(Some(app), cx));
-            }
-        })
-        .detach();
+    // Deferred: a click on Restart runs inside its window's update, and that window cannot be
+    // updated again until the click is handled, so the question would never show.
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            let answer = window.prompt(PromptLevel::Warning, "Restart Tern to finish updating?", Some(&detail), &["Restart", "Later"], cx);
+            cx.spawn(async move |cx| {
+                if answer.await == Ok(0) {
+                    cx.update(|cx| crate::app::quit_then_open(Some(app), cx));
+                }
+            })
+            .detach();
+        });
     });
 }
 

@@ -179,18 +179,22 @@ pub fn quit_then_open(app: Option<PathBuf>, cx: &mut App) {
         return;
     };
     let message = if unsaved == 1 { "A file has unsaved changes.".to_string() } else { format!("{unsaved} files have unsaved changes.") };
-    let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
-        let answer = window.prompt(PromptLevel::Warning, &message, Some("Quit anyway? Your changes will be lost."), &["Quit without saving", "Cancel"], cx);
-        cx.spawn(async move |cx| {
-            if answer.await == Ok(0) {
-                if let Some(app) = &app {
-                    crate::update::open_after_exit(app);
+    // Deferred: ⌘Q, the menu and a click on Restart run inside a window's update, and that window
+    // cannot be updated again until they are handled, so the question would never show.
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            let answer = window.prompt(PromptLevel::Warning, &message, Some("Quit anyway? Your changes will be lost."), &["Quit without saving", "Cancel"], cx);
+            cx.spawn(async move |cx| {
+                if answer.await == Ok(0) {
+                    if let Some(app) = &app {
+                        crate::update::open_after_exit(app);
+                    }
+                    cx.update(|cx| cx.quit());
                 }
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
+            })
+            .detach();
+        });
     });
 }
 
