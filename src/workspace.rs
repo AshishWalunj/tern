@@ -617,7 +617,9 @@ impl WorkspaceView {
                         Self::new_pane(saved, self.ws.layout.git_tree, window, cx)
                     }
                 };
-                self.away.insert(left, std::mem::replace(&mut self.pane, pane));
+                let hidden = std::mem::replace(&mut self.pane, pane);
+                hidden.editor.update(cx, |ed, cx| ed.hide(window, cx));
+                self.away.insert(left, hidden);
             }
             self.match_panes(window, cx);
             self.show_pane(window, cx);
@@ -1932,6 +1934,7 @@ impl WorkspaceView {
         let width = self.ws.layout.rail_width;
         page.update(cx, |p, _| p.nav_width = width);
         self.settings_open = true;
+        self.pane.editor.update(cx, |ed, cx| ed.hide(window, cx));
         window.focus(&page.focus_handle(cx), cx);
         cx.notify();
     }

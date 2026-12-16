@@ -76,9 +76,18 @@ pub struct Rendered {
     near: HashMap<usize, Entity<TextViewState>>,
     /// The pictures in them, by the address the document gives them, with the last block each is in.
     pictures: HashMap<String, (usize, ImageCacheItem)>,
+    held: Option<Held>,
     /// Web addresses a test's clicks would have opened.
     opened: Vec<String>,
     _edits: Subscription,
+}
+
+/// The heights of the blocks on screen when it was hidden. They keep them while their pictures load
+/// again: a picture has no size until then, and the text would jump, or the list lose its place.
+struct Held {
+    heights: HashMap<usize, Pixels>,
+    /// It has been drawn since, so the pictures it needs are loading.
+    drawn: bool,
 }
 
 impl EventEmitter<RenderedEvent> for Rendered {}
@@ -103,6 +112,7 @@ impl Rendered {
             list: ListState::new(0, ListAlignment::Top, AHEAD),
             near: HashMap::new(),
             pictures: HashMap::new(),
+            held: None,
             opened: vec![],
             _edits,
         }
@@ -159,8 +169,11 @@ impl Rendered {
         // A guess at the height of the blocks not drawn yet, for the scrollbar.
         let lines: usize = new.iter().map(|b| b.source.lines().count()).sum();
         let _ = self.list.clone().with_uniform_item_height(px(lines as f32 * 20. / new.len().max(1) as f32));
-        let near = std::mem::take(&mut self.near).into_iter();
-        self.near = near.filter(|(ix, _)| *ix < before || *ix >= old_end).map(|(ix, b)| (if ix < before { ix } else { ix - old_end + new_end }, b)).collect();
+        let place = |ix: usize| if ix < before { Some(ix) } else { (ix >= old_end).then(|| ix - old_end + new_end) };
+        self.near = std::mem::take(&mut self.near).into_iter().filter_map(|(ix, b)| Some((place(ix)?, b))).collect();
+        if let Some(held) = &mut self.held {
+            held.heights = std::mem::take(&mut held.heights).into_iter().filter_map(|(ix, height)| Some((place(ix)?, height))).collect();
+        }
         self.document = document;
     }
 
@@ -181,7 +194,8 @@ impl Rendered {
                     let _ = links.update(cx, |this, cx| this.follow(url, cx));
                 }
             });
-        div().pt(px(block.above)).when(last, |d| d.pb(px(ENDS))).child(view).into_any_element()
+        let held = self.held.as_ref().and_then(|held| held.heights.get(&ix));
+        div().pt(px(block.above)).when(last, |d| d.pb(px(ENDS))).when_some(held, |d, height| d.min_h(*height)).child(view).into_any_element()
     }
 
     /// A picture's pixels, once loaded: only the document's own, so nothing is fetched.
@@ -193,10 +207,36 @@ impl Rendered {
         picture.use_image(window)
     }
 
-    /// Free the blocks and pictures outside `blocks`. A screenshot takes 40 MB, half of it on the
-    /// GPU, and GPUI would keep both.
-    fn keep(&mut self, blocks: Range<usize>, mut window: Option<&mut Window>, cx: &mut App) {
+    /// Free the blocks and pictures outside `blocks`.
+    fn keep(&mut self, blocks: Range<usize>, window: Option<&mut Window>, cx: &mut App) {
         self.near.retain(|ix, _| blocks.contains(ix));
+        self.keep_pictures(blocks, window, cx);
+    }
+
+    /// Free its pictures while it isn't on screen: they load again once it is drawn. Its blocks stay,
+    /// with the text selected in them.
+    pub fn hide(&mut self, window: &mut Window, cx: &mut App) {
+        if self.pictures.is_empty() {
+            return;
+        }
+        let heights = self.near.keys().filter_map(|ix| Some((*ix, self.list.bounds_for_item(*ix)?.size.height))).collect();
+        self.held = Some(Held { heights, drawn: false });
+        self.keep_pictures(0..0, Some(window), cx);
+    }
+
+    /// Let the blocks have their own heights once the pictures drawn since it was hidden are there.
+    fn let_go(&mut self) {
+        let loaded = self.pictures.values().all(|(_, picture)| picture.get().is_some());
+        match &mut self.held {
+            Some(held) if !held.drawn => held.drawn = true,
+            held if loaded => *held = None,
+            _ => {}
+        }
+    }
+
+    /// Free the pictures outside `blocks`. A screenshot takes 40 MB, half of it on the GPU, and GPUI
+    /// would keep both.
+    fn keep_pictures(&mut self, blocks: Range<usize>, mut window: Option<&mut Window>, cx: &mut App) {
         self.pictures.retain(|_, (ix, picture)| {
             let keep = blocks.contains(ix);
             if !keep && let Some(Ok(image)) = picture.get() {
@@ -290,6 +330,7 @@ impl Render for Rendered {
             window.focus(&self.focus, cx);
         }
         self.keep(self.around(), Some(window), cx);
+        self.let_go();
         self.catch_up(cx);
         let page = div()
             .size_full()

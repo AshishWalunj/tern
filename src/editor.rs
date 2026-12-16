@@ -664,6 +664,22 @@ impl EditorArea {
 
     // ---------- Markdown shown formatted ----------
 
+    /// The editor is no longer on screen, with its project or behind the Settings page.
+    pub fn hide(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_rendered(None, window, cx);
+    }
+
+    /// Free the pictures of every formatted file but the one on screen.
+    fn hide_rendered(&self, shown: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            if let Body::Text { rendered: Some((view, _)), .. } = &tab.body
+                && shown != Some(ix)
+            {
+                view.update(cx, |view, cx| view.hide(window, cx));
+            }
+        }
+    }
+
     /// Whether the active tab shows its file formatted; None when that isn't a Markdown file.
     pub fn is_rendered(&self) -> Option<bool> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
@@ -1083,8 +1099,10 @@ impl Focusable for EditorArea {
 }
 
 impl Render for EditorArea {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(ix) = self.active.filter(|i| *i < self.tabs.len()) else { return div().into_any_element() };
+        // Here, because many things change which tab is on screen, and each draws it.
+        self.hide_rendered(Some(ix), window, cx);
         div()
             .track_focus(&self.focus)
             .size_full()

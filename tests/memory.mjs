@@ -1,5 +1,6 @@
-// Checks that Tern gives back the memory of pictures and big files once they are closed, started as the app is: with
-// what its Info.plist (scripts/bundle.sh) sets. Also that programs in its terminals don't get that setting.
+// Checks that Tern gives back the memory of pictures and big files once they are closed, and of a formatted Markdown
+// file's pictures while it isn't on screen, started as the app is: with what its Info.plist (scripts/bundle.sh) sets.
+// Also that programs in its terminals don't get that setting.
 // Memory is the physical footprint, as Activity Monitor shows it. macOS draws nothing while the screen is locked.
 // Build first: cargo build --features test-support   Usage: node tests/memory.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
@@ -16,7 +17,8 @@ const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tern-memory
 const ud = path.join(work, 'ud');
 const zdot = path.join(work, 'zdot');
 const proj = path.join(work, 'proj');
-for (const d of [ud, zdot, proj]) fs.mkdirSync(d);
+const other = path.join(work, 'other');
+for (const d of [ud, zdot, proj, other]) fs.mkdirSync(d);
 
 // A screenshot's worth of pixels: about 20 MB once decoded.
 const picture = (name, shade) => {
@@ -42,9 +44,12 @@ const pictures = Array.from({ length: 6 }, (_, i) => picture(`p${i}.png`, 40 + 3
 const code = Array.from({ length: 5500 }, (_, i) => `export function handler${i}(req: Request): Response {\n  return new Response('ok ${i}');\n}\n`).join('\n');
 const files = Array.from({ length: 5 }, (_, i) => path.join(proj, `b${i}.ts`));
 for (const f of files) fs.writeFileSync(f, code);
+// Short, so that without its pictures it would fit on the screen and leave nothing to scroll.
+const doc = path.join(proj, 'doc.md');
+fs.writeFileSync(doc, '# Screenshots\n\n![one](p0.png)\n\n![two](p1.png)\n\n![three](p2.png)\n\nThe end.\n');
 fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ checkForUpdates: false }));
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.6 };
-fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'memory', folder: proj, terminals: [{ id: 't1', cwd: proj }], activeTerminalId: 't1', openFiles: [], layout }] }));
+fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'memory', folder: proj, terminals: [{ id: 't1', cwd: proj, group: 'g1' }, { id: 't2', cwd: other, group: 'g2' }], groups: [{ id: 'g1', name: 'proj' }, { id: 'g2', name: 'other' }], activeTerminalId: 't1', openFiles: [], layout }] }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -114,7 +119,7 @@ try {
       await draw();
     }
     const s = await waitFor((s) => s.tabs.length === 0);
-    check(s.tabs.length === 0 && s.terminals.length === 1, `every tab is closed, and the terminal stays (${s.tabs})`);
+    check(s.tabs.length === 0 && s.terminals.length === 2, `every tab is closed, and the terminals stay (${s.tabs})`);
   };
 
   await waitFor((s) => s.terminals[0]?.screen.trim());
@@ -133,6 +138,62 @@ try {
   await closeAll();
   const afterFiles = await settled();
   check(afterFiles < start + 70, `so do five big files (${withFiles} → ${afterFiles} MB)`);
+
+  // A formatted Markdown file keeps its pictures only while it is on screen, and is as it was when it is again: from the
+  // first time it is drawn, while they load.
+  const inView = async () => {
+    const r = (await state()).rendered;
+    return { pictures: r?.pictures, place: r && JSON.stringify(r.blocks.map((b) => [b.ix, Math.round(b.y), Math.round(b.h)])), text: r?.text };
+  };
+  const drawn = async (pred) => {
+    let v;
+    for (let i = 0; i < 100; i++) {
+      await draw();
+      v = await inView();
+      if (pred(v)) break;
+      await sleep(100);
+    }
+    return v;
+  };
+  await send({ cmd: 'open', path: doc });
+  await draw();
+  await send({ cmd: 'key', key: 'p', mods: 'cmd-shift' });
+  await waitFor((s) => s.palette);
+  await send({ cmd: 'palette', op: 'query', value: 'markdown' });
+  await waitFor((s) => s.palette?.query === 'markdown');
+  await send({ cmd: 'key', key: 'enter' });
+  await drawn((v) => v.pictures === 3);
+  const top = (await state()).rendered.blocks[1];
+  await send({ cmd: 'mouse', kind: 'scroll', x: top.x + 60, y: top.y + 40, lines: -27 });
+  await draw();
+  const before = await inView();
+  check(before.pictures === 3 && !before.place.startsWith('[[0,'), `a formatted file with three pictures is scrolled down (${before.pictures}, ${before.place})`);
+  const shown = await settled();
+  const hidden = async (what, hide, show) => {
+    await hide();
+    await draw();
+    const without = await settled();
+    check(without < shown - 80, `its pictures leave memory with ${what} on screen (${shown} → ${without} MB)`);
+    await show();
+    await draw();
+    const first = await inView();
+    const then = await drawn((v) => v.pictures === 3);
+    check(first.place === before.place, `back from ${what}, it is where it was at once (${first.pictures} pictures, ${first.place})`);
+    check(then.pictures === 3 && then.place === before.place, `and once its pictures are there again (${then.pictures} pictures, ${then.place})`);
+  };
+  const openDoc = () => send({ cmd: 'open', path: doc });
+  await hidden('another tab', () => send({ cmd: 'open', path: files[0] }), openDoc);
+  await hidden('another project', () => send({ cmd: 'project', op: 'select', index: 1 }), () => send({ cmd: 'project', op: 'select', index: 0 }));
+  await hidden('the Settings page', () => send({ cmd: 'settings_page', op: 'open' }), () => send({ cmd: 'settings_page', op: 'close' }));
+
+  // Also when the file changed meanwhile.
+  await send({ cmd: 'open', path: files[0] });
+  await draw();
+  fs.appendFileSync(doc, '\nOne more line.\n');
+  await openDoc();
+  const changed = await drawn((v) => v.pictures === 3 && v.text.includes('One more line.'));
+  const places = (v) => JSON.parse(v.place).slice(0, 3).join(' ');
+  check(changed.text.includes('One more line.') && places(changed) === places(before), `with a line added to the file meanwhile, it is still there (${changed.place})`);
   await send({ cmd: 'quit' });
 } catch (e) {
   console.error(e);
