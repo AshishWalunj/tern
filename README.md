@@ -196,7 +196,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Themes and settings
 
 - **A Settings page** (⌘, or the gear under the project list) that takes the place of the terminals, with its
-  sections listed on the left: theme, terminal font and text size, where the projects go and what the list shows. Esc or **Back to terminals** returns.
+  sections listed on the left: theme, terminal font and text size, where the projects go and what the list shows, and
+  the keys and mouse buttons for every action. Esc or **Back to terminals** returns.
 - **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
 - **One settings file** for the theme, the terminal font, where the projects go and any colour you want to
   change. See [Settings](#settings).
@@ -292,6 +293,11 @@ without warnings.
 | ⌘, | Settings |
 | ⌘↵ | Commit (in the Git panel's message box) |
 
+These are the keys Tern comes with. Change them, or use a mouse button, in **Settings → Input bindings**: find the
+action, select what it has (or **+** to add another), then press the keys or the button. A binding can work anywhere or
+only in one part of the window, such as a middle click that closes a tab in the editor's tab bar. Left, right, middle
+and the two side buttons (Mouse 4 and 5) can be used, alone or with ⌘, ⌃, ⌥ or ⇧.
+
 ## Settings
 
 Settings live in one JSON file, `~/Library/Application Support/Tern/settings.json`. Change them on the Settings
@@ -317,6 +323,10 @@ current value, so the file always shows what you can set.
     "dark": { "accent": "#e9a84c" },
     "light": {}
   },
+  "bindings": {
+    "nextProject": ["mouse5"],
+    "closeTab": ["cmd-w", "middle-click in editorTabs"]
+  },
   "openLinksIn": "chrome",
   "checkForUpdates": true
 }
@@ -329,6 +339,7 @@ current value, so the file always shows what you can set.
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
+| `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
 | `checkForUpdates` | `true` to look for a new release when Tern starts and every six hours (updating always waits for you), `false` to check only when asked |
 

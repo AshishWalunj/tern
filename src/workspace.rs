@@ -20,6 +20,7 @@ use gpui_kit::*;
 
 use crate::app::{self, *};
 use crate::arrange::{self, Slot};
+use crate::bindings::{self, Scope};
 use crate::branches::{BranchEvent, BranchPicker};
 use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
@@ -1457,6 +1458,15 @@ impl WorkspaceView {
         }
     }
 
+    /// The project after the shown one in the list, or before it, round from one end to the other.
+    fn cycle_project(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.rail_entries(cx);
+        let at = entries.iter().position(|e| e.active).unwrap_or(0) as isize;
+        if !entries.is_empty() {
+            self.select_project_nth((at + step).rem_euclid(entries.len() as isize) as usize, window, cx);
+        }
+    }
+
     // ---------- the command palette and quick open ----------
 
     fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1550,7 +1560,8 @@ impl WorkspaceView {
                     return this.show_notice(format!("{name} is already formatted ({tool})."), false, cx);
                 }
                 editor.update(cx, |ed, cx| ed.set_active_text(formatted, window, cx));
-                this.show_notice(format!("Formatted {name} with {tool}. Save it with ⌘S."), false, cx);
+                let save = bindings::shortcut("saveFile", cx).map(|keys| format!(" Save it with {keys}.")).unwrap_or_default();
+                this.show_notice(format!("Formatted {name} with {tool}.{save}"), false, cx);
             });
         })
         .detach();
@@ -1955,7 +1966,7 @@ impl WorkspaceView {
         if !self.settings_open {
             return;
         }
-        self.settings_open = false;
+        self.leave_settings(cx);
         if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
             window.focus(&t.focus_handle(cx), cx);
         }
@@ -1966,6 +1977,9 @@ impl WorkspaceView {
     fn leave_settings(&mut self, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
+            if let Some(page) = &self.settings_page {
+                page.update(cx, |p, cx| p.stop_choosing(cx));
+            }
             cx.notify();
         }
     }
@@ -2027,6 +2041,7 @@ impl WorkspaceView {
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
+            "bindings": self.settings_page.as_ref().filter(|_| self.settings_open).and_then(|p| p.read(cx).test_bindings(cx)),
             "palette": self.palette.as_ref().map(|p| p.view.read(cx).test_state(cx)),
             "railCollapsed": self.ws.layout.rail_collapsed,
             "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
@@ -2156,7 +2171,7 @@ impl WorkspaceView {
                     "open" => self.open_settings_page(window, cx),
                     "close" => self.close_settings(window, cx),
                     _ => match self.settings_page.clone() {
-                        Some(p) => p.update(cx, |p, cx| p.test_op(&op, &arg, cx)),
+                        Some(p) => p.update(cx, |p, cx| p.test_op(&op, &arg, window, cx)),
                         None => return serde_json::json!({"error": "the settings page is not open"}),
                     },
                 }
@@ -2456,7 +2471,7 @@ impl WorkspaceView {
 
     /// The title bar's button that collapses the list on the left to its squares and expands it again.
     fn sidebar_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tip = if self.ws.layout.rail_collapsed { "Expand sidebar (⌃⌘S)" } else { "Collapse sidebar (⌃⌘S)" };
+        let tip = bindings::tip(if self.ws.layout.rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" }, "toggleSidebar", cx);
         ui::icon_button("sidebar-btn", "icons/panel-left.svg", tip)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
             .into_any_element()
@@ -2514,12 +2529,12 @@ impl WorkspaceView {
                     .child(self.branch.clone())
                     .child(
                         ui::titlebar_button("text-btn", "icons/file-pen-line.svg", "Text", false)
-                            .tooltip(ui::tooltip("New text file, to paste into and read (⌥⌘N)"))
+                            .tooltip(ui::tooltip(bindings::tip("New text file, to paste into and read", "newTextFile", cx)))
                             .on_click(cx.listener(|this, _, window, cx| this.on_new_text_file(&NewTextFile, window, cx))),
                     )
                     .child(
                         ui::titlebar_button("files-btn", "icons/folder.svg", "Files", panel == Some(Panel::Files))
-                            .tooltip(ui::tooltip("Files (⌘B)"))
+                            .tooltip(ui::tooltip(bindings::tip("Files", "toggleFiles", cx)))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Files, window, cx))),
                     )
                     .child(
@@ -2542,8 +2557,8 @@ impl WorkspaceView {
                                 )
                             })
                             .tooltip(ui::tooltip(match count {
-                                Some(n) => format!("Git status: {n} changed file{} (⇧⌘G)", if n == 1 { "" } else { "s" }),
-                                None => "Git status (⇧⌘G)".to_string(),
+                                Some(n) => bindings::tip(format!("Git status: {n} changed file{}", if n == 1 { "" } else { "s" }), "toggleGit", cx),
+                                None => bindings::tip("Git status", "toggleGit", cx),
                             }))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Git, window, cx))),
                     )
@@ -2564,7 +2579,8 @@ impl WorkspaceView {
     /// when a new version is waiting; then it opens Settings at Updates.
     fn settings_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let update = crate::update::needs_attention(cx);
-        ui::icon_button("rail-settings", "icons/settings.svg", if update { "Settings (⌘,): a new version is available" } else { "Settings (⌘,)" })
+        let tip = bindings::tip("Settings", "settings", cx);
+        ui::icon_button("rail-settings", "icons/settings.svg", if update { format!("{tip}: a new version is available") } else { tip })
             .relative()
             .when(update, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(7.)).rounded_full().bg(c(theme::AMBER))))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2577,7 +2593,7 @@ impl WorkspaceView {
     }
 
     fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        ui::icon_button("rail-new", "icons/plus.svg", "Add a folder as a project (⌘N)")
+        ui::icon_button("rail-new", "icons/plus.svg", bindings::tip("Add a folder as a project", "newProject", cx))
             .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
             .into_any_element()
     }
@@ -2592,7 +2608,7 @@ impl WorkspaceView {
             .enumerate()
             .map(|(n, e)| {
                 let tint = e.color.unwrap_or_else(|| ui::name_color(&e.name));
-                let tip = e.tally.add_to(if n < 9 { format!("{}  (⌘{})", e.name, n + 1) } else { e.name.clone() });
+                let tip = e.tally.add_to(format!("{}{}", e.name, nth_key("project", n, cx)));
                 let term = e.term;
                 div()
                     .id(("rail-square", n))
@@ -2680,6 +2696,8 @@ impl WorkspaceView {
                     .child(self.new_project_button(cx))
                     .child(self.settings_button(cx)),
             )
+            .relative()
+            .child(bindings::layer(Scope::Projects, |_, _| {}))
             .into_any_element()
     }
 
@@ -2700,7 +2718,7 @@ impl WorkspaceView {
             .border_color(c(theme::LINE))
             .text_color(c(theme::MUTED))
             .hover(|s| s.border_color(c(theme::LINE_STRONG)).bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
-            .tooltip(ui::tooltip("Add a folder as a project (⌘N)"))
+            .tooltip(ui::tooltip(bindings::tip("Add a folder as a project", "newProject", cx)))
             .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
             .child(ui::icon("icons/plus.svg", 16.))
             .child("New project");
@@ -2742,6 +2760,8 @@ impl WorkspaceView {
                     .child(new_button)
                     .child(self.settings_button(cx)),
             )
+            .relative()
+            .child(bindings::layer(Scope::Projects, |_, _| {}))
             .into_any_element()
     }
 
@@ -3033,6 +3053,8 @@ impl WorkspaceView {
             )
             .child(self.new_project_button(cx))
             .child(self.settings_button(cx))
+            .relative()
+            .child(bindings::layer(Scope::Projects, |_, _| {}))
             .into_any_element()
     }
 
@@ -3064,7 +3086,7 @@ impl WorkspaceView {
             "{}{}{}",
             paths::tildify(&shown.info.cwd, &home),
             shown.info.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default(),
-            if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() }
+            nth_key("project", n, cx)
         ));
         let (click_project, click_gid) = (project.clone(), group.as_ref().map(|g| g.id.clone()));
         let chip = div()
@@ -3212,7 +3234,7 @@ impl WorkspaceView {
                 })
                 .into_any_element()
         } else {
-            ui::icon_button("tab-new", "icons/plus.svg", "New terminal in the same folder (⌘T)")
+            ui::icon_button("tab-new", "icons/plus.svg", bindings::tip("New terminal in the same folder", "newTerminal", cx))
                 .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx)))
                 .into_any_element()
         };
@@ -3250,6 +3272,7 @@ impl WorkspaceView {
             )
             .child(new_button)
             .children(ui::drop_light(cx))
+            .child(bindings::layer(Scope::TerminalTabs, |_, _| {}))
             .into_any_element()
     }
 
@@ -3282,7 +3305,7 @@ impl WorkspaceView {
             "{}{}{}",
             project.as_ref().map(|(_, name)| format!("{name}: ")).unwrap_or_default(),
             paths::tildify(&t.info.cwd, &home),
-            if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() }
+            nth_key("tab", n, cx)
         );
         let tip = t.status.label().map(|said| format!("{tip}  ·  {said}")).unwrap_or(tip);
         // A coloured terminal's tab is tinted, as its row is in the list.
@@ -3319,6 +3342,12 @@ impl WorkspaceView {
                     this.activate(ix, window, cx);
                 }
             }))
+            .capture_any_mouse_down(cx.listener(move |this, e, window, cx| {
+                if bindings::closes_tab(e, Scope::TerminalTabs, cx) {
+                    cx.stop_propagation();
+                    this.close_terminal(ix, window, cx);
+                }
+            }))
             .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .children(project.map(|(color, _)| swatch(color.as_deref())))
             .child(name)
@@ -3336,7 +3365,7 @@ impl WorkspaceView {
                     .rounded(px(5.))
                     .when(!active, |d| d.invisible().group_hover("tab-item", |s| s.visible()))
                     .hover(|s| s.bg(c(theme::LINE_STRONG)))
-                    .tooltip(ui::tooltip("Close terminal (⌘W)"))
+                    .tooltip(ui::tooltip(bindings::tip("Close terminal", "closeTab", cx)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_terminal(ix, window, cx);
@@ -3420,6 +3449,9 @@ impl Render for WorkspaceView {
             (false, false) => (Some(self.render_rail(cx)), None),
         };
         let notice = self.render_notice(cx);
+        let page = self.settings_page.clone().filter(|_| self.settings_open);
+        // A mouse button pressed for a new binding doesn't run the one it has.
+        let choosing = page.as_ref().is_some_and(|p| p.read(cx).is_choosing(cx));
         let palette = self.palette.as_ref().map(|p| {
             div()
                 .id("palette-backdrop")
@@ -3458,6 +3490,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_panel(Panel::Git, window, cx)))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTerminal, window, cx| this.cycle(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextProject, window, cx| this.cycle_project(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevProject, window, cx| this.cycle_project(-1, window, cx)))
+            .on_action(|a: &RunCommand, window, cx| bindings::run(&a.id, window, cx))
             .on_action(cx.listener(|this, a: &SelectTerminal, window, cx| this.select_nth(a.index, window, cx)))
             .on_action(cx.listener(|this, a: &SelectProject, window, cx| this.select_project_nth(a.index, window, cx)))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
@@ -3498,7 +3533,7 @@ impl Render for WorkspaceView {
                 }),
             )
             .child(titlebar)
-            .when_some(self.settings_page.clone().filter(|_| self.settings_open), |d, page| d.child(div().flex_1().min_h_0().child(page)))
+            .when_some(page, |d, page| d.child(div().flex_1().min_h_0().child(page)))
             .when(!self.settings_open, |d| {
                 d.children(project_bar).child(
                     div()
@@ -3543,9 +3578,15 @@ impl Render for WorkspaceView {
                         })),
                 )
             })
+            .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))
             .children(notice)
             .children(palette)
     }
+}
+
+/// The key for the nth project or tab, after its name in a tooltip.
+fn nth_key(kind: &str, n: usize, cx: &App) -> String {
+    bindings::shortcut(&format!("{kind}{}", n + 1), cx).map(|keys| format!("  ({keys})")).unwrap_or_default()
 }
 
 // ---------- menus for terminals and groups ----------

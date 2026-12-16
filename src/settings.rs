@@ -108,6 +108,8 @@ pub struct SettingsFile {
     pub font_size: f32,
     pub terminal_list: TerminalList,
     pub colors: ColorOverrides,
+    /// Keys and mouse buttons of commands changed from their defaults (src/bindings.rs).
+    pub bindings: crate::bindings::Chosen,
     pub open_links_in: LinkBrowser,
     /// Look for a new release when Tern starts and every six hours.
     pub check_for_updates: bool,
@@ -124,6 +126,7 @@ impl Default for SettingsFile {
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
             colors: ColorOverrides::default(),
+            bindings: Default::default(),
             open_links_in: LinkBrowser::default(),
             check_for_updates: true,
             other: Map::new(),
@@ -160,6 +163,7 @@ pub fn parse(text: &str) -> Result<(SettingsFile, Vec<String>), String> {
             }
         }
     }
+    problems.extend(crate::bindings::problems(&file.bindings));
     Ok((file, problems))
 }
 
@@ -250,6 +254,8 @@ pub fn apply(cx: &mut App) {
     // Native parts (window buttons, alerts, the file picker) follow the same choice.
     cx.set_window_appearance(appearance);
     theme::apply(cx);
+    // Before the menus, which show the keys.
+    crate::bindings::apply(cx);
     if cx.has_global::<crate::app::AppState>() {
         crate::app::set_menus(cx);
     }

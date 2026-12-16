@@ -22,6 +22,8 @@ actions!(
         ClearTerminal,
         NextTerminal,
         PrevTerminal,
+        NextProject,
+        PrevProject,
         FontBigger,
         FontSmaller,
         FontReset,
@@ -54,6 +56,14 @@ pub struct SelectTerminal {
 #[action(namespace = tern)]
 pub struct SelectProject {
     pub index: usize,
+}
+
+/// A command (by its id in `bindings.rs`), for a key chosen for one part of the window. The menu bar shows the key of
+/// an item's own action and runs it wherever the keyboard is, so such a key can't be that action's.
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct RunCommand {
+    pub id: String,
 }
 
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]

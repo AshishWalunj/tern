@@ -12,6 +12,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::actions::CloseSettings;
+use crate::bindings;
+use crate::bindings_page::BindingsPage;
 use crate::paths;
 use crate::settings::{self, DEFAULT_FONT_SIZE, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
@@ -29,18 +31,20 @@ pub enum Section {
     Appearance,
     Terminal,
     Projects,
+    Bindings,
     File,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [Section::Appearance, Section::Terminal, Section::Projects, Section::File, Section::Updates];
+    pub const ALL: [Section; 6] = [Section::Appearance, Section::Terminal, Section::Projects, Section::Bindings, Section::File, Section::Updates];
 
     fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
             Section::Terminal => "Terminal",
             Section::Projects => "Projects",
+            Section::Bindings => "Input bindings",
             Section::File => "Settings file",
             Section::Updates => "Updates",
         }
@@ -51,6 +55,7 @@ impl Section {
             Section::Appearance => "icons/palette.svg",
             Section::Terminal => "icons/terminal.svg",
             Section::Projects => "icons/panel-left.svg",
+            Section::Bindings => "icons/keyboard.svg",
             Section::File => "icons/file-text.svg",
             Section::Updates => "icons/circle-arrow-up.svg",
         }
@@ -61,6 +66,7 @@ impl Section {
             Section::Appearance => "How Tern looks.",
             Section::Terminal => "The text in your terminals, and the links in it.",
             Section::Projects => "Where your projects go, and what each one shows.",
+            Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
             Section::Updates => "New versions of Tern, from its releases on GitHub.",
         }
@@ -72,6 +78,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Terminal => "terminal",
             Section::Projects => "projects",
+            Section::Bindings => "bindings",
             Section::File => "file",
             Section::Updates => "updates",
         }
@@ -104,6 +111,8 @@ const FONT_SIZES: std::ops::RangeInclusive<f32> = 9.0..=28.0;
 pub struct SettingsPage {
     section: Section,
     focus: FocusHandle,
+    /// The Input bindings section, from when it is first shown.
+    bindings: Option<Entity<BindingsPage>>,
     /// The width of the list of sections: the terminal list's, so the page lines up with it.
     pub nav_width: f32,
 }
@@ -118,16 +127,29 @@ impl Focusable for SettingsPage {
 
 impl SettingsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        SettingsPage { section: Section::Appearance, focus: cx.focus_handle(), nav_width: 220. }
+        SettingsPage { section: Section::Appearance, focus: cx.focus_handle(), bindings: None, nav_width: 220. }
     }
 
     pub fn section(&self) -> Section {
         self.section
     }
 
+    /// Whether a key or a mouse button is being chosen for a command.
+    pub fn is_choosing(&self, cx: &App) -> bool {
+        self.section == Section::Bindings && self.bindings.as_ref().is_some_and(|b| b.read(cx).is_choosing())
+    }
+
     pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        self.stop_choosing(cx);
         cx.notify();
+    }
+
+    /// The page is left, or shows something else: the card asking for a key lets go of the keyboard.
+    pub fn stop_choosing(&self, cx: &mut Context<Self>) {
+        if let Some(b) = &self.bindings {
+            b.update(cx, |b, cx| b.cancel(cx));
+        }
     }
 
     fn nav(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -282,7 +304,12 @@ impl SettingsPage {
                 row("Font", "Automatic picks JetBrains Mono when installed, else SF Mono, else Menlo.", font_menu),
                 row(
                     "Text size",
-                    "⌘+ and ⌘− change it for now; ⌘0 comes back to this size.",
+                    format!(
+                        "{} and {} change it for now; {} comes back to this size.",
+                        keys("biggerText", cx),
+                        keys("smallerText", cx),
+                        keys("defaultTextSize", cx)
+                    ),
                     div()
                         .flex()
                         .items_center()
@@ -343,7 +370,7 @@ impl SettingsPage {
                         let ask = l.workspace_new_terminal == NewTerminalIn::Ask;
                         row(
                             "New terminal opens in",
-                            "Where + starts a terminal while a workspace is shown. ⌘T always opens one in the shown tab's folder.",
+                            format!("Where + starts a terminal while a workspace is shown. {} always opens one in the shown tab's folder.", keys("newTerminal", cx)),
                             segmented(vec![
                                 ("new-in-tab", "The shown tab's folder", !ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("tab", cx))),
                                 ("new-in-ask", "Ask each time", ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("ask", cx))),
@@ -454,7 +481,12 @@ impl SettingsPage {
 
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
     /// "font_size" (a number), "projects" ("left"/"top"), "open_file" (as "Open in editor").
-    pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, cx: &mut Context<Self>) {
+    /// The Input bindings section's are BindingsPage::test_op's, after "bindings_".
+    pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(op) = op.strip_prefix("bindings_") {
+            self.bindings_page(window, cx).update(cx, |b, cx| b.test_op(op, arg, window, cx));
+            return;
+        }
         match op {
             "section" => {
                 if let Some(s) = arg.as_str().and_then(Section::from_key) {
@@ -478,21 +510,43 @@ impl SettingsPage {
     }
 }
 
+impl SettingsPage {
+    fn bindings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<BindingsPage> {
+        self.bindings.get_or_insert_with(|| cx.new(|cx| BindingsPage::new(window, cx))).clone()
+    }
+
+    /// What the Input bindings section shows, while it does.
+    pub fn test_bindings(&self, cx: &App) -> Option<serde_json::Value> {
+        self.bindings.as_ref().filter(|_| self.section == Section::Bindings).map(|b| b.read(cx).test_state(cx))
+    }
+}
+
+/// What runs a command, or its name when nothing does, for a sentence.
+fn keys(id: &str, cx: &App) -> String {
+    bindings::shortcut(id, cx).unwrap_or_else(|| {
+        let commands = &cx.global::<bindings::Bindings>().commands;
+        commands.iter().find(|c| c.id == id).map(|c| format!("\"{}\"", c.label)).unwrap_or_default()
+    })
+}
+
 impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.section;
         let groups = match section {
             Section::Appearance => self.appearance(cx),
             Section::Terminal => self.terminal(cx),
             Section::Projects => self.projects(cx),
+            Section::Bindings => vec![self.bindings_page(window, cx).into_any_element()],
             Section::File => self.file(cx),
             Section::Updates => self.updates(cx),
         };
+        let card = self.bindings.clone().and_then(|b| b.update(cx, |b, cx| b.card(cx)));
         div()
             .id("settings-page")
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
+            .relative()
             .size_full()
             .flex()
             .bg(c(theme::BG))
@@ -519,13 +573,14 @@ impl Render for SettingsPage {
                         .children(groups),
                 ),
             )
+            .children(card)
     }
 }
 
 // ---------- building blocks ----------
 
 /// A titled card of settings rows.
-fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+pub fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     let n = rows.len();
     div()
         .flex()
@@ -569,10 +624,10 @@ fn row(title: impl Into<SharedString>, detail: impl Into<SharedString>, control:
 
 /// One choice of a segmented control: its element id, its label, whether it is the one chosen, and
 /// what choosing it does.
-type Segment = (&'static str, &'static str, bool, Box<dyn Fn(&mut App)>);
+pub type Segment = (&'static str, &'static str, bool, Box<dyn Fn(&mut App)>);
 
 /// Buttons side by side, one of them chosen.
-fn segmented(options: Vec<Segment>) -> AnyElement {
+pub fn segmented(options: Vec<Segment>) -> AnyElement {
     div()
         .flex()
         .p(px(2.))

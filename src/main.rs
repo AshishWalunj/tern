@@ -4,6 +4,8 @@
 mod actions;
 mod app;
 mod arrange;
+mod bindings;
+mod bindings_page;
 mod branches;
 mod browser;
 mod control;
@@ -55,6 +57,8 @@ gpui_kit::assets::icon_assets!(
         ScreenShare,
         WandSparkles,
         Clock,
+        Keyboard,
+        RotateCcw,
         Layers
     ]
 );
@@ -105,7 +109,7 @@ fn main() {
         settings::init(cx);
         cx.set_global(app::AppState::new());
         update::init(cx);
-        app::bind_keys(cx);
+        bindings::init(cx);
         app::register_global_actions(cx);
         app::set_menus(cx);
         control::start(cx);

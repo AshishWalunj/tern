@@ -209,7 +209,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     }
 }
 
-/// A real click (`mouse`: x, y, button "left"/"right", kind "click" (with `count` 2 for the second click of a
+/// A real click (`mouse`: x, y, button "left"/"right"/"middle"/"mouse4"/"mouse5", kind "click" (with `count` 2 for the second click of a
 /// double-click)/"move"/"scroll" with `lines` (and `held` while a drag is held)/"drag" to `to_x`, `to_y`
 /// (with `hold`, not let go until a "release" at x, y)/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
@@ -238,7 +238,13 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         return json!({"ok": true});
     }
     let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));
-    let button = if req["button"] == "right" { MouseButton::Right } else { MouseButton::Left };
+    let button = match req["button"].as_str() {
+        Some("right") => MouseButton::Right,
+        Some("middle") => MouseButton::Middle,
+        Some("mouse4") => MouseButton::Navigate(NavigationDirection::Back),
+        Some("mouse5") => MouseButton::Navigate(NavigationDirection::Forward),
+        _ => MouseButton::Left,
+    };
     // `held`: the left button is still down from a "drag" with `hold`, as when the wheel turns mid-drag.
     let held = (req["held"] == true).then_some(MouseButton::Left);
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: held, modifiers }), cx);

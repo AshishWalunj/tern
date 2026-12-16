@@ -73,7 +73,8 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 
 | Path | What it does |
 | --- | --- |
-| `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows, menus and keyboard shortcuts |
+| `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows and menus |
+| `src/bindings.rs`, `src/bindings_page.rs` | Every command with its keys and mouse buttons, and the part of the Settings page that changes them |
 | `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
@@ -123,6 +124,7 @@ node tests/filetabs.mjs                      # an open file's tab: dragging it o
 node tests/memory.mjs                        # the memory of pictures and big files comes back once they are closed
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
+node tests/bindings.mjs                      # Settings → Input bindings: choosing keys and mouse buttons, taken ones, parts of the window, a restart
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
@@ -275,7 +277,7 @@ macOS-specific parts are:
 - `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
 - `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.
 - `src/browser.rs`: Chrome is started with `open -b`; where that fails, the default browser opens the link.
-- `src/app.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
+- `src/bindings.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
 - `scripts/bundle.sh`: the `.app` bundle.
 
 The Windows port is tracked in [issue #5](https://github.com/Nirmitee-tech/tern/issues/5), which lists these in

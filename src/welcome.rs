@@ -5,6 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{self, AppState, Minimize, Zoom};
+use crate::bindings::{self, Scope};
 use crate::paths;
 use crate::store::{now_ms, time_ago};
 use crate::theme::{self, c};
@@ -198,11 +199,15 @@ impl Render for WelcomeView {
                                     .on_click(move |_, _, cx| app::open_folder(Some(me), cx))
                                     .child(ui::icon("icons/folder-open.svg", 16.).text_color(c(theme::ON_AMBER)))
                                     .child("Open folder")
-                                    .child(div().px(px(5.)).rounded(px(4.)).bg(theme::hexa(0x000000, 0.16)).text_size(px(11.)).child("⌘O")),
+                                    .children(
+                                        bindings::shortcut("openFolder", cx)
+                                            .map(|keys| div().px(px(5.)).rounded(px(4.)).bg(theme::hexa(0x000000, 0.16)).text_size(px(11.)).child(keys)),
+                                    ),
                             ),
                         )
                         .child(list),
                 ),
             )
+            .child(bindings::layer(Scope::Anywhere, |_, _| {}))
     }
 }

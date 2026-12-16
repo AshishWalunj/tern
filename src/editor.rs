@@ -10,6 +10,7 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::bindings::{self, Scope};
 use crate::explorer::{DraggedPath, copy_path};
 use crate::git::{DiffBase, FileStatus};
 use crate::markdown::{Rendered, RenderedEvent, is_markdown};
@@ -946,6 +947,12 @@ impl EditorArea {
                             this.keep(ix, cx);
                         }
                     }))
+                    .capture_any_mouse_down(cx.listener(move |this, e, window, cx| {
+                        if bindings::closes_tab(e, Scope::EditorTabs, cx) {
+                            cx.stop_propagation();
+                            this.close(ix, window, cx);
+                        }
+                    }))
                     .child(div().truncate().when(tab.preview, |d| d.italic()).child(name))
                     .when_some(kind, |d, k| d.child(div().text_size(px(11.)).text_color(c(theme::FAINT)).child(k)))
                     .child(
@@ -1002,7 +1009,9 @@ impl EditorArea {
                 Some(("Changed on disk.".into(), true))
             }
             (_, Some(Notice::DeletedOnDisk), _) => Some(("Deleted on disk. Save to keep it.".into(), true)),
-            (Body::Text { .. }, _, _) if tab.untitled => Some(("Not saved anywhere yet. Save (⌘S) to choose where.".into(), false)),
+            (Body::Text { .. }, _, _) if tab.untitled => {
+                Some((format!("Not saved anywhere yet. {} to choose where.", bindings::tip("Save", "saveFile", cx)), false))
+            }
             (Body::Text { is_new: true, .. }, _, _) => Some(("New file. Save to create it.".into(), false)),
             _ => None,
         };
@@ -1103,15 +1112,27 @@ impl Render for EditorArea {
         let Some(ix) = self.active.filter(|i| *i < self.tabs.len()) else { return div().into_any_element() };
         // Here, because many things change which tab is on screen, and each draws it.
         self.hide_rendered(Some(ix), window, cx);
+        // Commands act where the keyboard is: a mouse button over the editor puts it there, as a click does.
+        let me = cx.weak_entity();
+        let focus = move |window: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| {
+                if !this.contains_focus(window, cx) {
+                    // A picture or a diff has no text to put it in.
+                    window.focus(&this.focus, cx);
+                    this.focus_text(ix, window, cx);
+                }
+            });
+        };
         div()
+            .key_context("Editor")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(c(theme::BG))
-            .child(self.render_tabs(cx))
+            .child(div().relative().flex_none().child(self.render_tabs(cx)).child(bindings::layer(Scope::EditorTabs, focus.clone())))
             .child(self.render_bar(ix, cx))
-            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)))
+            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)).child(bindings::layer(Scope::Editor, focus)))
             .into_any_element()
     }
 }

@@ -24,6 +24,7 @@ use super::links::{Link, LogicalLine, Question, Span, Target};
 use super::mouse::{self, Wheel};
 use super::status::Status;
 use super::{GridSize, Session};
+use crate::bindings::{self, Scope};
 use crate::explorer::DraggedPath;
 use crate::settings::Settings;
 use crate::store::TerminalState;
@@ -1476,5 +1477,9 @@ impl Render for TerminalView {
             .child(body)
             .children(suggestions)
             .children(ui::drop_light(cx))
+            .child(bindings::layer(Scope::Terminal, {
+                let focus = self.focus.clone();
+                move |window, cx| window.focus(&focus, cx)
+            }))
     }
 }

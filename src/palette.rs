@@ -11,8 +11,8 @@ use gpui_kit::component::{Icon, IndexPath, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::ClearTerminal;
-use crate::actions::*;
+use crate::actions::ToggleRendered;
+use crate::bindings::Bindings;
 use crate::theme::{self, c};
 
 /// File names read for quick open at most; a bigger folder (a home folder) is cut there.
@@ -48,45 +48,23 @@ enum Hit {
     File(usize),
 }
 
-/// A command: its name, other words it is found by, its icon and what it does.
+/// A command as the palette lists it.
 struct Cmd {
-    label: &'static str,
+    label: SharedString,
     keywords: &'static [&'static str],
     icon: &'static str,
-    action: fn() -> Box<dyn Action>,
+    action: Box<dyn Action>,
 }
 
-/// Everything the palette lists, in order. A command added here shows its shortcut by itself.
+/// Everything the palette lists, in order (src/bindings.rs). Each shows its shortcut by itself.
 /// `rendered`: whether the open Markdown file is shown formatted; None when no such file is open.
-fn commands(rendered: Option<bool>) -> Vec<Cmd> {
-    let cmd = |label, keywords, icon, action| Cmd { label, keywords, icon, action };
-    let mut list = vec![
-        cmd("Format document", &["beautify", "prettier", "rustfmt", "tidy"], "icons/wand-sparkles.svg", || Box::new(FormatDocument)),
-        cmd("Go to file or terminal…", &["open", "find", "quick", "search"], "icons/search.svg", || Box::new(QuickOpen)),
-        cmd("New terminal", &["tab", "shell"], "icons/terminal.svg", || Box::new(NewTerminal)),
-        cmd("New terminal in folder…", &["tab", "shell"], "icons/terminal.svg", || Box::new(NewTerminalInFolder)),
-        cmd("New project…", &["folder", "add"], "icons/folder-plus.svg", || Box::new(NewProject)),
-        cmd("New text file", &["untitled", "paste"], "icons/file-plus.svg", || Box::new(NewTextFile)),
-        cmd("Save file", &["write"], "icons/file.svg", || Box::new(SaveFile)),
-        cmd("Close tab", &[], "icons/close.svg", || Box::new(CloseTab)),
-        cmd("Sidebar", &["projects", "terminals", "list", "collapse", "expand", "show", "hide"], "icons/panel-left.svg", || Box::new(ToggleSidebar)),
-        cmd("Files", &["explorer", "tree", "browser", "show", "hide"], "icons/folder.svg", || Box::new(ToggleFiles)),
-        cmd("Git status", &["changes", "commit", "diff", "show", "hide"], "icons/git-branch.svg", || Box::new(ToggleGit)),
-        cmd("Focus terminal", &[], "icons/terminal.svg", || Box::new(FocusTerminal)),
-        cmd("Clear terminal", &["reset"], "icons/terminal.svg", || Box::new(ClearTerminal)),
-        cmd("Next terminal", &["tab", "switch"], "icons/terminal.svg", || Box::new(NextTerminal)),
-        cmd("Previous terminal", &["tab", "switch"], "icons/terminal.svg", || Box::new(PrevTerminal)),
-        cmd("Bigger text", &["font", "zoom", "size"], "icons/a-large-small.svg", || Box::new(FontBigger)),
-        cmd("Smaller text", &["font", "zoom", "size"], "icons/a-large-small.svg", || Box::new(FontSmaller)),
-        cmd("Default text size", &["font", "zoom", "reset"], "icons/a-large-small.svg", || Box::new(FontReset)),
-        cmd("Settings", &["preferences", "theme", "font"], "icons/settings.svg", || Box::new(OpenSettings)),
-        cmd("New window", &[], "icons/panel-left.svg", || Box::new(NewWindow)),
-        cmd("Open folder…", &["workspace"], "icons/folder-open.svg", || Box::new(OpenFolder)),
-        cmd("Check for updates", &["version", "upgrade"], "icons/download.svg", || Box::new(CheckForUpdates)),
-    ];
+fn commands(rendered: Option<bool>, cx: &App) -> Vec<Cmd> {
+    let listed = cx.global::<Bindings>().commands.iter();
+    let mut list: Vec<Cmd> =
+        listed.filter_map(|c| Some(Cmd { label: c.label.clone().into(), keywords: c.keywords, icon: c.icon?, action: c.action.boxed_clone() })).collect();
     if let Some(rendered) = rendered {
         let (label, icon) = if rendered { ("Markdown: Show source", "icons/file-text.svg") } else { ("Markdown: Open preview", "icons/eye.svg") };
-        list.insert(1, cmd(label, &["md", "formatted", "rendered"], icon, || Box::new(ToggleRendered)));
+        list.insert(1.min(list.len()), Cmd { label: label.into(), keywords: &["md", "formatted", "rendered"], icon, action: Box::new(ToggleRendered) });
     }
     list
 }
@@ -205,7 +183,7 @@ impl Palette {
         let items: Vec<String> = match self.mode {
             Mode::Commands => {
                 let q = query.to_lowercase();
-                commands(self.rendered)
+                commands(self.rendered, cx)
                     .into_iter()
                     .filter(|c| c.label.to_lowercase().contains(&q) || c.keywords.iter().any(|k| k.contains(&q)))
                     .map(|c| c.label.to_string())
@@ -290,41 +268,42 @@ impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
         let command = Command::new(&self.state).large().bordered(false).max_h(px(380.));
-        let command =
-            match self.mode {
-                Mode::Commands => command
-                    .placeholder("Type a command")
-                    .highlight_matches(true)
-                    .items(commands(self.rendered).into_iter().map(|c| {
-                        CommandItem::new().label(c.label).keywords(c.keywords.iter().copied()).icon(Icon::default().path(c.icon)).action((c.action)())
-                    }))
-                    // The command's action was sent first, from inside the palette.
-                    .on_confirm({
-                        let me = me.clone();
-                        move |_, _, cx| {
-                            let _ = me.update(cx, |_, cx| cx.emit(PaletteEvent::Close));
-                        }
-                    })
-                    .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No command matches.")),
-                Mode::Open => command
-                    .placeholder("Find a file or a terminal by name")
-                    .filterable(false)
-                    .items(self.hits.iter().map(|h| self.hit_item(*h)))
-                    .on_query({
-                        let me = me.clone();
-                        move |q, _, cx| {
-                            let q = q.to_string();
-                            let _ = me.update(cx, |this, cx| this.set_query(&q, cx));
-                        }
-                    })
-                    .on_confirm({
-                        let me = me.clone();
-                        move |ix, _, cx| {
-                            let _ = me.update(cx, |this, cx| this.pick(ix, cx));
-                        }
-                    })
-                    .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No file or terminal matches.")),
-            };
+        let command = match self.mode {
+            Mode::Commands => command
+                .placeholder("Type a command")
+                .highlight_matches(true)
+                .items(
+                    commands(self.rendered, cx)
+                        .into_iter()
+                        .map(|c| CommandItem::new().label(c.label).keywords(c.keywords.iter().copied()).icon(Icon::default().path(c.icon)).action(c.action)),
+                )
+                // The command's action was sent first, from inside the palette.
+                .on_confirm({
+                    let me = me.clone();
+                    move |_, _, cx| {
+                        let _ = me.update(cx, |_, cx| cx.emit(PaletteEvent::Close));
+                    }
+                })
+                .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No command matches.")),
+            Mode::Open => command
+                .placeholder("Find a file or a terminal by name")
+                .filterable(false)
+                .items(self.hits.iter().map(|h| self.hit_item(*h)))
+                .on_query({
+                    let me = me.clone();
+                    move |q, _, cx| {
+                        let q = q.to_string();
+                        let _ = me.update(cx, |this, cx| this.set_query(&q, cx));
+                    }
+                })
+                .on_confirm({
+                    let me = me.clone();
+                    move |ix, _, cx| {
+                        let _ = me.update(cx, |this, cx| this.pick(ix, cx));
+                    }
+                })
+                .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No file or terminal matches.")),
+        };
         div()
             .id("palette")
             .track_focus(&self.focus)

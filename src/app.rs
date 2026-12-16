@@ -250,54 +250,6 @@ pub fn open_folder(replace: Option<AnyWindowHandle>, cx: &mut App) {
     .detach();
 }
 
-pub fn bind_keys(cx: &mut App) {
-    let mut keys = vec![
-        KeyBinding::new("cmd-t", NewTerminal, None),
-        KeyBinding::new("cmd-shift-t", NewTerminalInFolder, None),
-        KeyBinding::new("cmd-n", NewProject, None),
-        KeyBinding::new("cmd-alt-n", NewTextFile, None),
-        KeyBinding::new("cmd-shift-n", NewWindow, None),
-        KeyBinding::new("cmd-o", OpenFolder, None),
-        KeyBinding::new("cmd-s", SaveFile, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-w", CloseWindow, None),
-        KeyBinding::new("cmd-b", ToggleFiles, None),
-        KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
-        KeyBinding::new("cmd-shift-g", ToggleGit, None),
-        KeyBinding::new("cmd-j", FocusTerminal, None),
-        KeyBinding::new("cmd-shift-]", NextTerminal, None),
-        KeyBinding::new("cmd-shift-[", PrevTerminal, None),
-        KeyBinding::new("cmd-shift-p", CommandPalette, None),
-        KeyBinding::new("cmd-p", QuickOpen, None),
-        KeyBinding::new("cmd-=", FontBigger, None),
-        KeyBinding::new("cmd-+", FontBigger, None),
-        KeyBinding::new("cmd--", FontSmaller, None),
-        KeyBinding::new("cmd-0", FontReset, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("escape", CloseSettings, Some("Settings")),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("cmd-alt-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        // In a terminal, these act on the terminal rather than a text field.
-        KeyBinding::new("cmd-c", Copy, Some("Terminal")),
-        KeyBinding::new("cmd-v", Paste, Some("Terminal")),
-        KeyBinding::new("cmd-a", SelectAll, Some("Terminal")),
-        KeyBinding::new("cmd-k", ClearTerminal, Some("Terminal")),
-        // The UI kit's root moves focus on Tab; in a terminal, Tab belongs to the shell (completion).
-        KeyBinding::new("tab", NoAction, Some("Terminal")),
-        KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
-    ];
-    // ⌘1…⌘9: projects, in the order of their list; ⌥⌘1…⌥⌘9: the shown project's tabs.
-    let projects = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
-    let tabs = ["cmd-alt-1", "cmd-alt-2", "cmd-alt-3", "cmd-alt-4", "cmd-alt-5", "cmd-alt-6", "cmd-alt-7", "cmd-alt-8", "cmd-alt-9"];
-    for (i, (project, tab)) in projects.into_iter().zip(tabs).enumerate() {
-        keys.push(KeyBinding::new(project, SelectProject { index: i }, None));
-        keys.push(KeyBinding::new(tab, SelectTerminal { index: i }, None));
-    }
-    cx.bind_keys(keys);
-}
-
 pub fn set_menus(cx: &mut App) {
     let recent: Vec<MenuItem> =
         cx.global::<AppState>().store.recent_names(RECENT_IN_MENU).into_iter().map(|(id, name)| MenuItem::action(name, OpenRecent { id })).collect();
@@ -332,6 +284,8 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("Clear terminal", ClearTerminal),
         MenuItem::action("Next terminal", NextTerminal),
         MenuItem::action("Previous terminal", PrevTerminal),
+        MenuItem::action("Next project", NextProject),
+        MenuItem::action("Previous project", PrevProject),
         MenuItem::separator(),
         MenuItem::action("Bigger text", FontBigger),
         MenuItem::action("Smaller text", FontSmaller),
