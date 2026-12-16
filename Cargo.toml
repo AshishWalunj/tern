@@ -43,6 +43,8 @@ memchr = "2"
 futures = "0.3"
 # Watching repositories (FSEvents on macOS). gpui-component already builds it.
 notify = "9"
+# Reading the file:// URLs macOS opens Tern with. GPUI already builds it.
+url = "2"
 schemars = "1"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 

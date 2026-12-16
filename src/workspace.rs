@@ -423,18 +423,17 @@ impl WorkspaceView {
         self.pane.editor.update(cx, |ed, cx| ed.new_untitled(window, cx));
     }
 
-    /// Files dropped from Finder on the title bar, the tab bar or the editor open in the editor.
-    /// Dropped on a terminal they are typed as paths instead, for the shell or Claude Code (see
-    /// TerminalView). Folders are left alone.
-    fn open_dropped(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = dropped.iter().filter(|p| p.is_file()).cloned().collect();
-        let Some(last) = files.len().checked_sub(1) else { return };
-        self.leave_settings(cx);
-        self.pane.editor.update(cx, |ed, cx| {
-            for (i, f) in files.into_iter().enumerate() {
-                ed.open(f, None, i == last, window, cx);
-            }
-        });
+    /// What is dropped from Finder on the title bar, the tab bar or the editor, or on Tern's Dock icon
+    /// (see app::open_urls): files open in the editor and a folder is shown as a project. Dropped on a
+    /// terminal they are typed as paths instead, for the shell or Claude Code (see TerminalView).
+    pub fn open_dropped(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for dir in dropped.iter().filter(|p| p.is_dir()) {
+            self.show_folder(dir, window, cx);
+        }
+        // Each opens once a new project is on screen, so it opens beside it.
+        for file in dropped.iter().filter(|p| p.is_file()) {
+            self.open_file(file.clone(), None, cx);
+        }
     }
 
     // ---------- each project's pane ----------
@@ -1295,6 +1294,26 @@ impl WorkspaceView {
     fn add_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let gid = self.create_group(paths::file_name(&dir));
         self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
+    }
+
+    /// Shows the project `dir` is open as, or adds it as one. The tab a project shows comes first, so
+    /// that a project already on screen stays on its tab.
+    fn show_folder(&mut self, dir: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.projects(cx).into_iter().filter_map(|p| self.project_tab(&p, cx)).chain(0..self.terminals.len());
+        // In a repository's subfolder a terminal's root is the repository, and `project` is the folder.
+        let open = tabs.into_iter().find(|&ix| {
+            self.terminals.get(ix).is_some_and(|t| {
+                let t = t.read(cx);
+                t.state.project == dir || t.root() == dir
+            })
+        });
+        match open {
+            Some(ix) => {
+                self.leave_settings(cx);
+                self.activate(ix, window, cx);
+            }
+            None => self.add_project(dir.to_path_buf(), cx),
+        }
     }
 
     /// The terminals ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the tabs on screen.
@@ -2450,9 +2469,10 @@ impl WorkspaceView {
         div()
             .flex_none()
             .w_full()
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(0.85))
+            .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(bar)
+            .children(ui::drop_light(cx))
             .into_any_element()
     }
 
@@ -3112,7 +3132,7 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
+            .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(
                 div()
@@ -3133,6 +3153,7 @@ impl WorkspaceView {
                     })),
             )
             .child(new_button)
+            .children(ui::drop_light(cx))
             .into_any_element()
     }
 
@@ -3412,8 +3433,10 @@ impl Render for WorkspaceView {
                                     .min_w(px(240.))
                                     .h_full()
                                     .flex_none()
+                                    .relative()
                                     .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
-                                    .child(editor),
+                                    .child(editor)
+                                    .children(ui::drop_light(cx)),
                             )
                         })),
                 )

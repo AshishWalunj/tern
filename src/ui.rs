@@ -16,6 +16,14 @@ fn currentcolor() -> Hsla {
     c(theme::MUTED)
 }
 
+/// Goes last in each place that takes files from Finder: a tint and an edge in the accent, over what the
+/// place shows, while files are over it. There is no element for it unless something is being dragged.
+pub fn drop_light(cx: &App) -> Option<Div> {
+    cx.has_active_drag().then(|| {
+        div().absolute().inset_0().drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::ca(theme::AMBER, 0.16)).border_2().border_color(c(theme::AMBER)))
+    })
+}
+
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)

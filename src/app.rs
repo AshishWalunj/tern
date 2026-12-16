@@ -7,6 +7,7 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::paths;
 use crate::settings::{self, ProjectList, Settings, ThemeChoice};
 use crate::store::{Put, Store, Workspace, now_ms};
 use crate::welcome::WelcomeView;
@@ -128,6 +129,37 @@ pub fn open_workspace(id: &str, replace: Option<AnyWindowHandle>, cx: &mut App) 
         }
         Err(e) => eprintln!("tern: could not open a window: {e}"),
     }
+}
+
+/// The workspace window in front, whatever else is before it. macOS leaves minimized windows out of
+/// its list; when there are only those, any of them.
+fn front_workspace(cx: &App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let views = &cx.global::<AppState>().views;
+    let stack = cx.window_stack().unwrap_or_default();
+    let (handle, view) = stack.iter().find_map(|w| views.iter().find(|(h, _)| h == w)).or(views.first())?;
+    Some((*handle, view.upgrade()?))
+}
+
+/// Open what macOS hands Tern: files and folders dropped on its Dock icon, opened with Finder's Open
+/// With or `open -a Tern`. They go to the workspace in front. With none open, the first folder opens as
+/// one, or else the project the first file is in, in place of the welcome window if that is showing.
+pub fn open_urls(urls: &[String], cx: &mut App) {
+    let dropped: Vec<PathBuf> = urls.iter().filter_map(|u| paths::from_url(u)).filter(|p| p.exists()).collect();
+    let Some(first) = dropped.first() else { return };
+    if front_workspace(cx).is_none() {
+        let Some(folder) = dropped.iter().find(|p| p.is_dir()).map(PathBuf::as_path).or_else(|| paths::project_of(first)) else { return };
+        let state = cx.global::<AppState>();
+        let welcome = state.windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);
+        let ws = state.store.with_folder(folder).cloned().unwrap_or_else(|| Workspace::new(folder));
+        let id = ws.id.clone();
+        put_workspace(ws, cx);
+        open_workspace(&id, welcome, cx);
+    }
+    let Some((handle, view)) = front_workspace(cx) else { return };
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        view.update(cx, |v, cx| v.open_dropped(&dropped, window, cx));
+    });
 }
 
 pub fn open_welcome(cx: &mut App) {
@@ -376,17 +408,14 @@ pub fn check_for_updates(cx: &mut App) {
     open_settings_section(Some(crate::settings_page::Section::Updates), cx);
 }
 
-/// Show the Settings page in the frontmost workspace (any workspace's if a welcome window is in
-/// front), or open settings.json in the system's app for it when no workspace is open.
+/// Show the Settings page in the frontmost workspace (behind a welcome window, if one is in front),
+/// or open settings.json in the system's app for it when no workspace is open.
 pub fn open_settings(cx: &mut App) {
     open_settings_section(None, cx);
 }
 
 fn open_settings_section(section: Option<crate::settings_page::Section>, cx: &mut App) {
-    let views = cx.global::<AppState>().views.clone();
-    let active = cx.active_window();
-    let target = views.iter().find(|(h, _)| Some(*h) == active).or(views.first()).and_then(|(h, v)| v.upgrade().map(|v| (*h, v)));
-    match target {
+    match front_workspace(cx) {
         // Deferred: a menu click runs inside that window's update, which cannot be re-entered.
         Some((handle, view)) => cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {

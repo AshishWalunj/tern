@@ -112,6 +112,7 @@ node tests/smoke.mjs                         # terminals, files, editor and git 
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
+node tests/dock.mjs                          # files and folders dropped on the Dock icon, and what lights up while files are dragged over the window
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
@@ -137,7 +138,8 @@ Rosetta can't start Apple's `/usr/bin/git` (its command line tools are arm64 onl
 `git` first in `PATH` that runs `exec arch -arm64 /usr/bin/git "$@"`.
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
-`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `action`, `tab`,
+`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
+macOS hands over what is dropped on the Dock icon), `action`, `tab`,
 `project`, `explorer`, `git`, `branch`,
 `settings`, `settings_page`, `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests.

@@ -184,6 +184,12 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 })
                 .unwrap_or(json!({"error": "window closed"}))
         }
+        // As macOS hands over what is dropped on the Dock icon: `urls`, file:// ones.
+        "open_urls" => {
+            let urls: Vec<String> = req["urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect();
+            app::open_urls(&urls, cx);
+            json!({"ok": true})
+        }
         "open_workspace" => {
             let id = req["id"].as_str().unwrap_or("").to_string();
             app::open_workspace(&id, None, cx);
@@ -249,12 +255,19 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         return json!({"ok": true});
     }
     if req["kind"] == "file_drop" {
-        // Files dragged in from another app (Finder) and dropped at x, y.
+        // Files dragged in from another app (Finder) and dropped at x, y (with `hold`, kept there until a
+        // "file_leave" takes them out of the window again).
         let paths: Vec<std::path::PathBuf> = req["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(Into::into)).collect();
         let paths = ExternalPaths(paths.into_iter().collect());
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
-        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+        if req["hold"] != true {
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+        }
+        return json!({"ok": true});
+    }
+    if req["kind"] == "file_leave" {
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx);
         return json!({"ok": true});
     }
     if req["kind"] == "scroll" {

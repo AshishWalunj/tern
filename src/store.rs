@@ -375,6 +375,11 @@ impl Store {
         self.state.workspaces.iter().find(|w| w.id == id)
     }
 
+    /// The workspace saved for `folder`, the one opened last if there are several.
+    pub fn with_folder(&self, folder: &Path) -> Option<&Workspace> {
+        self.state.workspaces.iter().filter(|w| w.folder == folder).max_by_key(|w| w.last_opened_at)
+    }
+
     /// Insert or replace, and say what that changed.
     pub fn put(&mut self, ws: Workspace) -> Put {
         let ws = ws.normalize();
@@ -497,6 +502,18 @@ mod tests {
         let again = Store::open(&dir);
         assert_eq!(again.state.workspaces, vec![ws]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn finds_the_workspace_of_a_folder_opened_last() {
+        let mut store = Store { file: PathBuf::new(), state: State::default() };
+        let opened = |folder: &str, at| Workspace { last_opened_at: at, ..Workspace::new(Path::new(folder)) };
+        let (older, newer) = (opened("/code/api", 1), opened("/code/api", 3));
+        for ws in [&older, &newer, &opened("/code/web", 5)] {
+            store.put(ws.clone());
+        }
+        assert_eq!(store.with_folder(Path::new("/code/api")).map(|w| &w.id), Some(&newer.id));
+        assert!(store.with_folder(Path::new("/code")).is_none());
     }
 
     #[test]

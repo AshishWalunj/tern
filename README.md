@@ -119,7 +119,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   project's folder again. `src/routes/tags.ts` creates the folders too.
 - **Copy path** and **Show in Finder**: right-click a file or folder.
 - **Drag a file onto a terminal** to type its path, escaped for the shell. Files dragged in from Finder work too.
-  Dropped from Finder on the title bar, the tab bar or the editor, a file opens in the editor instead.
+  Dropped from Finder on the title bar, the tab bar or the editor, a file opens in the editor instead, and a folder
+  becomes a project. The place that would take it lights up.
+- **Drop files and folders on Tern's Dock icon** to open them the same way, also when Tern isn't running. So do
+  `open -a Tern <file>` and, for folders and text files, Finder's **Open With**.
 
 ### Editor
 

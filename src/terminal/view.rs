@@ -1304,10 +1304,10 @@ impl Render for TerminalView {
             .on_mouse_move(cx.listener(Self::hover_move))
             .on_scroll(cx.listener(Self::scroll))
             .drag_over::<DraggedPath>(|s, _, _, _| s.bg(c(theme::HOVER)))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
             .on_drop(cx.listener(|this, p: &DraggedPath, window, cx| this.drop_paths(std::slice::from_ref(&p.0), window, cx)))
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.drop_paths(p.paths(), window, cx)))
             .child(body)
             .children(suggestions)
+            .children(ui::drop_light(cx))
     }
 }

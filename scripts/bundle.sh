@@ -54,6 +54,11 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Tern.icns"
 rm -rf "$ICONSET"
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Its document types let the Dock icon take files and folders, which macOS otherwise refuses. Tern must not become
+# the default app for any: "Alternate" ranks below the TextEdit and Finder of every Mac, which open all text and
+# folders, and public.data (any file) is a wildcard that never makes a default. Alternate alone isn't enough: an app
+# that is the only one to claim a type becomes its default, so claim no narrower type. public.text is what puts Tern
+# in Finder's Open With for text files.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -72,6 +77,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>File or folder</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.data</string><string>public.text</string><string>public.folder</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST

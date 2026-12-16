@@ -71,6 +71,19 @@ pub fn resolve(base: &Path, target: &str, home: &Path) -> PathBuf {
     out
 }
 
+/// The file or folder a `file://` URL names; None for any other URL.
+pub fn from_url(url: &str) -> Option<PathBuf> {
+    let path = url::Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
+    // A folder's URL ends with a slash, which would be saved with the project's folder.
+    Some(path.components().collect())
+}
+
+/// The folder to open for a file with no workspace open: the git repository it is in, else its own folder.
+pub fn project_of(file: &Path) -> Option<&Path> {
+    let folder = file.parent()?;
+    Some(folder.ancestors().find(|d| d.join(".git").exists()).unwrap_or(folder))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathMatch {
     /// The text as it appears, including any `:line:col`.
@@ -189,6 +202,31 @@ mod tests {
         let paths = [PathBuf::from("/Users/me/Screen Shot (2).png"), PathBuf::from("/tmp/it's&$x;~/café.rs")];
         assert_eq!(drop_text(&paths), "/Users/me/Screen\\ Shot\\ \\(2\\).png /tmp/it\\'s\\&\\$x\\;\\~/café.rs ");
         assert_eq!(drop_text(&[PathBuf::from("/a/b-c_d.e")]), "/a/b-c_d.e ");
+    }
+
+    #[test]
+    fn file_urls_become_paths() {
+        let path = |url| from_url(url).map(|p| p.display().to_string());
+        assert_eq!(path("file:///Users/me/notes.md").as_deref(), Some("/Users/me/notes.md"));
+        assert_eq!(path("file:///tmp/caf%C3%A9%20%E6%97%A5%E6%9C%AC%20100%25%20%231.txt").as_deref(), Some("/tmp/café 日本 100% #1.txt"));
+        assert_eq!(path("file://localhost/etc/hosts").as_deref(), Some("/etc/hosts"));
+        assert_eq!(path("file:///Users/me/code/").as_deref(), Some("/Users/me/code"), "a folder's slash is not kept");
+        assert_eq!(path("file:///").as_deref(), Some("/"));
+        for other in ["https://example.com/a.md", "tern://open", "/Users/me/notes.md", "file://server/share/a.md", ""] {
+            assert_eq!(path(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_files_project_is_its_repository_or_its_folder() {
+        let dir = std::env::temp_dir().join(format!("tern-paths-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("repo/src/deep")).unwrap();
+        assert_eq!(project_of(&dir.join("repo/src/deep/a.rs")), Some(dir.join("repo").as_path()));
+        assert_eq!(project_of(&dir.join("repo/a.rs")), Some(dir.join("repo").as_path()));
+        assert_eq!(project_of(&dir.join("notes.txt")), Some(dir.as_path()));
+        assert_eq!(project_of(Path::new("/")), None);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     fn home() -> PathBuf {
