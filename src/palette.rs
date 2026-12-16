@@ -57,9 +57,10 @@ struct Cmd {
 }
 
 /// Everything the palette lists, in order. A command added here shows its shortcut by itself.
-fn commands() -> Vec<Cmd> {
+/// `rendered`: whether the open Markdown file is shown formatted; None when no such file is open.
+fn commands(rendered: Option<bool>) -> Vec<Cmd> {
     let cmd = |label, keywords, icon, action| Cmd { label, keywords, icon, action };
-    vec![
+    let mut list = vec![
         cmd("Format document", &["beautify", "prettier", "rustfmt", "tidy"], "icons/wand-sparkles.svg", || Box::new(FormatDocument)),
         cmd("Go to file or terminal…", &["open", "find", "quick", "search"], "icons/search.svg", || Box::new(QuickOpen)),
         cmd("New terminal", &["tab", "shell"], "icons/terminal.svg", || Box::new(NewTerminal)),
@@ -82,7 +83,12 @@ fn commands() -> Vec<Cmd> {
         cmd("New window", &[], "icons/panel-left.svg", || Box::new(NewWindow)),
         cmd("Open folder…", &["workspace"], "icons/folder-open.svg", || Box::new(OpenFolder)),
         cmd("Check for updates", &["version", "upgrade"], "icons/download.svg", || Box::new(CheckForUpdates)),
-    ]
+    ];
+    if let Some(rendered) = rendered {
+        let (label, icon) = if rendered { ("Markdown: Show source", "icons/file-text.svg") } else { ("Markdown: Open preview", "icons/eye.svg") };
+        list.insert(1, cmd(label, &["md", "formatted", "rendered"], icon, || Box::new(ToggleRendered)));
+    }
+    list
 }
 
 pub struct Palette {
@@ -91,6 +97,7 @@ pub struct Palette {
     focus: FocusHandle,
     root: PathBuf,
     terminals: Vec<TerminalEntry>,
+    rendered: Option<bool>,
     /// The project's files, relative to `root` with forward slashes, sorted.
     files: Vec<String>,
     query: String,
@@ -100,9 +107,9 @@ pub struct Palette {
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn new(mode: Mode, root: PathBuf, terminals: Vec<TerminalEntry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mode: Mode, root: PathBuf, terminals: Vec<TerminalEntry>, rendered: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
-        let mut palette = Palette { mode, state, focus: cx.focus_handle(), root, terminals, files: vec![], query: String::new(), hits: vec![] };
+        let mut palette = Palette { mode, state, focus: cx.focus_handle(), root, terminals, rendered, files: vec![], query: String::new(), hits: vec![] };
         if mode == Mode::Open {
             palette.rank();
             palette.read_files(window, cx);
@@ -198,7 +205,7 @@ impl Palette {
         let items: Vec<String> = match self.mode {
             Mode::Commands => {
                 let q = query.to_lowercase();
-                commands()
+                commands(self.rendered)
                     .into_iter()
                     .filter(|c| c.label.to_lowercase().contains(&q) || c.keywords.iter().any(|k| k.contains(&q)))
                     .map(|c| c.label.to_string())
@@ -288,7 +295,7 @@ impl Render for Palette {
                 Mode::Commands => command
                     .placeholder("Type a command")
                     .highlight_matches(true)
-                    .items(commands().into_iter().map(|c| {
+                    .items(commands(self.rendered).into_iter().map(|c| {
                         CommandItem::new().label(c.label).keywords(c.keywords.iter().copied()).icon(Icon::default().path(c.icon)).action((c.action)())
                     }))
                     // The command's action was sent first, from inside the palette.

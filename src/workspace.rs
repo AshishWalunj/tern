@@ -540,6 +540,7 @@ impl WorkspaceView {
                     let p = p.clone();
                     let _ = ex.update(cx, |ex, cx| ex.set_active_file(p, cx));
                 }
+                EditorEvent::Problem(text) => this.show_notice(text.clone(), true, cx),
             }),
         ]
     }
@@ -631,7 +632,7 @@ impl WorkspaceView {
                 (Some(pane), Some(to)) => match self.editor_of(&to) {
                     Some(there) => {
                         let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(false, cx));
-                        there.update(cx, |ed, cx| ed.adopt(tabs, cx));
+                        there.update(cx, |ed, cx| ed.adopt(tabs, window, cx));
                     }
                     None => {
                         // It becomes that owner's pane, with the files saved for it too.
@@ -643,7 +644,7 @@ impl WorkspaceView {
                 },
                 (Some(pane), None) => {
                     let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(true, cx));
-                    self.pane.editor.update(cx, |ed, cx| ed.adopt(tabs, cx));
+                    self.pane.editor.update(cx, |ed, cx| ed.adopt(tabs, window, cx));
                 }
                 // Only saved files: they go along, to open when that project is shown.
                 (None, Some(to)) => {
@@ -1439,7 +1440,8 @@ impl WorkspaceView {
                 TerminalEntry { id: t.state.id.clone(), name: t.display_name(), folder: paths::abbreviate(&t.info.cwd, &home, 3) }
             })
             .collect();
-        let view = cx.new(|cx| Palette::new(mode, root, terminals, window, cx));
+        let rendered = self.pane.editor.read(cx).is_rendered().filter(|_| !self.settings_open);
+        let view = cx.new(|cx| Palette::new(mode, root, terminals, rendered, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, palette, e: &PaletteEvent, window, cx| {
             // A palette replaced by another (the palette's "Go to file…") may still report closing.
             if this.palette.as_ref().is_none_or(|p| &p.view != palette) {
@@ -1978,7 +1980,7 @@ impl WorkspaceView {
             "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
             "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
             "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),
-            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
+            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(), "rendered": ed.test_rendered(cx),
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
@@ -3397,6 +3399,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleRendered, window, cx| this.pane.editor.update(cx, |ed, cx| ed.toggle_rendered(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {

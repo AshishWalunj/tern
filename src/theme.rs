@@ -274,6 +274,13 @@ pub fn apply(cx: &mut App) {
         k.scrollbar_thumb = ca(OVERLAY, if is_dark() { 0.08 } else { 0.14 });
         k.scrollbar_thumb_hover = ca(OVERLAY, if is_dark() { 0.16 } else { 0.24 });
         k.window_border = c(LINE);
+        // Markdown shown formatted.
+        k.link = c(BLUE);
+        k.link_hover = c(BLUE);
+        k.link_active = c(BLUE);
+        k.table_head = c(RAISED);
+        k.table_head_foreground = c(TEXT);
+        k.table_hover = c(HOVER);
         // The code editor takes its own colours from the syntax theme.
         let mut ht = (*t.highlight_theme).clone();
         ht.style.editor_background = Some(c(BG));

@@ -38,6 +38,7 @@ actions!(
         CommandPalette,
         QuickOpen,
         FormatDocument,
+        ToggleRendered,
         ToggleSidebar,
     ]
 );

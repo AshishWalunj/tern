@@ -135,6 +135,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   type on its text: rustfmt, prettier, ruff or black, gofmt, shfmt, taplo or clang-format. Tern uses the project's own
   copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. The
   result stays unsaved until ⌘S.
+- **Markdown preview**: with a `.md` file open, run **Markdown: Open preview** from the command palette, or click the
+  eye above the file, to read it formatted; the same place takes you back to the source. It follows your unsaved edits
+  and changes on disk. Links open files in Tern and web pages in your browser. Pictures on the web are not downloaded:
+  they show as links.
 
 ### Command palette and quick open
 

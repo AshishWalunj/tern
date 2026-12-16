@@ -9,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::git::{DiffBase, FileStatus};
+use crate::markdown::{Rendered, RenderedEvent, is_markdown};
 use crate::paths;
 use crate::theme::{self, c};
 use crate::ui;
@@ -20,6 +21,8 @@ pub enum EditorEvent {
     /// Tabs opened, closed or switched: the workspace saves and lays out again.
     Changed,
     ActiveFile(Option<PathBuf>),
+    /// Something to tell the user, that went wrong.
+    Problem(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,6 +37,8 @@ enum Body {
         saved: String,
         dirty: bool,
         is_new: bool,
+        /// A Markdown file shown formatted, instead of its source.
+        rendered: Option<(Entity<Rendered>, Subscription)>,
         _sub: Subscription,
     },
     Image,
@@ -108,6 +113,19 @@ fn watch_edits(state: &Entity<EditorState>, cx: &mut Context<EditorArea>) -> Sub
     })
 }
 
+/// Open what is clicked in a formatted Markdown file.
+fn watch_links(view: &Entity<Rendered>, window: &Window, cx: &mut Context<EditorArea>) -> Subscription {
+    cx.subscribe_in(view, window, |this, _, event: &RenderedEvent, window, cx| match event {
+        RenderedEvent::OpenFile(path) => this.open(path.clone(), None, true, window, cx),
+        RenderedEvent::Problem(text) => cx.emit(EditorEvent::Problem(text.clone())),
+    })
+}
+
+/// A picture, by its name.
+pub fn is_image(path: &Path) -> bool {
+    path.extension().is_some_and(|e| IMAGE_EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())
 }
@@ -154,8 +172,7 @@ fn load(path: &Path) -> Loaded {
     if !meta.is_file() {
         return Loaded::Missing;
     }
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if IMAGE_EXT.contains(&ext.as_str()) {
+    if is_image(path) {
         return Loaded::Image;
     }
     if meta.len() > MAX_TEXT {
@@ -281,15 +298,16 @@ impl EditorArea {
             }
         };
         self.active = Some(ix);
-        if let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) {
+        if let Some(Body::Text { state, rendered, .. }) = self.tabs.get_mut(ix).map(|t| &mut t.body) {
             if let Some((line, column)) = line {
+                // A line is a place in the source.
+                *rendered = None;
                 let state = state.clone();
                 let pos = Position::new(line.saturating_sub(1), column.saturating_sub(1));
                 state.update(cx, |s, cx| s.set_cursor_position(pos, window, cx));
             }
             if focus {
-                let handle = state.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
+                self.focus_text(ix, window, cx);
             }
         }
         self.changed(cx);
@@ -299,7 +317,7 @@ impl EditorArea {
         let language = language_for(path);
         let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone()));
         let sub = watch_edits(&state, cx);
-        Body::Text { state, saved: text, dirty: false, is_new, _sub: sub }
+        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, _sub: sub }
     }
 
     /// A name for a new untitled file that no open tab has: Untitled-1, Untitled-2…
@@ -389,13 +407,16 @@ impl EditorArea {
 
     /// Open tabs taken from another project's editor, after the ones open here. A file already open
     /// here stays as it is, unless only the incoming tab has unsaved changes.
-    pub fn adopt(&mut self, moved: Moved, cx: &mut Context<Self>) {
+    pub fn adopt(&mut self, moved: Moved, window: &Window, cx: &mut Context<Self>) {
         if moved.0.is_empty() {
             return;
         }
         for mut tab in moved.0 {
-            if let Body::Text { state, _sub, .. } = &mut tab.body {
+            if let Body::Text { state, rendered, _sub, .. } = &mut tab.body {
                 *_sub = watch_edits(state, cx);
+                if let Some((view, links)) = rendered {
+                    *links = watch_links(view, window, cx);
+                }
             }
             // Untitled files are numbered per editor: one arriving takes a number free here.
             if tab.untitled && self.tabs.iter().any(|t| t.path == tab.path) {
@@ -506,11 +527,56 @@ impl EditorArea {
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = Some(ix);
-        if let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) {
-            let handle = state.read(cx).focus_handle(cx);
-            window.focus(&handle, cx);
-        }
+        self.focus_text(ix, window, cx);
         self.changed(cx);
+    }
+
+    /// Put the keyboard in a text tab: in its source, or in what is shown in its place.
+    fn focus_text(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match self.tabs.get(ix).map(|t| &t.body) {
+            Some(Body::Text { rendered: Some((view, _)), .. }) => view.focus_handle(cx),
+            Some(Body::Text { state, .. }) => state.focus_handle(cx),
+            _ => return,
+        };
+        window.focus(&handle, cx);
+    }
+
+    // ---------- Markdown shown formatted ----------
+
+    /// Whether the active tab shows its file formatted; None when that isn't a Markdown file.
+    pub fn is_rendered(&self) -> Option<bool> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        match &tab.body {
+            Body::Text { rendered, .. } if is_markdown(&tab.path) => Some(rendered.is_some()),
+            _ => None,
+        }
+    }
+
+    /// Show the active Markdown file formatted, or its source again. The source's editor stays
+    /// either way, with its unsaved edits.
+    pub fn toggle_rendered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active.filter(|_| self.is_rendered().is_some()) else { return };
+        let tab = &mut self.tabs[ix];
+        let Body::Text { state, rendered, .. } = &mut tab.body else { return };
+        *rendered = match rendered {
+            Some(_) => None,
+            None => {
+                let folder = tab.path.parent().map(Path::to_path_buf).unwrap_or_default();
+                let view = cx.new(|cx| Rendered::new(state.clone(), folder, cx));
+                let links = watch_links(&view, window, cx);
+                Some((view, links))
+            }
+        };
+        self.focus_text(ix, window, cx);
+        cx.notify();
+    }
+
+    /// What the active tab's formatted file shows (tests).
+    pub fn test_rendered(&self, cx: &App) -> Option<serde_json::Value> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { rendered: Some((view, _)), .. }) => Some(view.read(cx).test_state(cx)),
+            _ => None,
+        }
     }
 
     // ---------- closing and saving ----------
@@ -802,6 +868,10 @@ impl EditorArea {
                 );
             }
         }
+        if let Some(rendered) = self.is_rendered() {
+            let (icon, label) = if rendered { ("icons/file-text.svg", "Show source") } else { ("icons/eye.svg", "Open preview") };
+            actions = actions.child(ui::icon_button("rendered", icon, label).on_click(cx.listener(|this, _, window, cx| this.toggle_rendered(window, cx))));
+        }
         if !tab.untitled {
             let reveal = tab.path.clone();
             actions = actions.child(ui::icon_button("reveal", "icons/external-link.svg", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&reveal)));
@@ -829,6 +899,7 @@ impl EditorArea {
     fn render_body(&self, ix: usize) -> AnyElement {
         let tab = &self.tabs[ix];
         match &tab.body {
+            Body::Text { rendered: Some((view, _)), .. } => view.clone().into_any_element(),
             Body::Text { state, .. } => Editor::new(state).bordered(false).h_full().into_any_element(),
             // Committed, staged away or reverted while the diff was open.
             Body::Diff { patch, commit: None, .. } if patch.trim().is_empty() => {

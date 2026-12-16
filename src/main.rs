@@ -11,6 +11,7 @@ mod explorer;
 mod format;
 mod git;
 mod gitpanel;
+mod markdown;
 mod palette;
 mod paths;
 mod procinfo;
@@ -78,6 +79,10 @@ impl AssetSource for Assets {
 }
 
 fn main() {
+    // Started by Tern itself, to read a Markdown file apart from it.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == markdown::READ) {
+        return markdown::read_here();
+    }
     let application = gpui_kit::application().with_assets(Assets);
     // Clicking the Dock icon with no windows open shows the welcome screen.
     application.on_reopen(|cx| {

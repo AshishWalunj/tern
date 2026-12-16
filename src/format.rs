@@ -117,7 +117,7 @@ fn find_program(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 
 /// Runs a program with `input` on its stdin: whether it succeeded, its stdout and its stderr. Stopped
 /// after `timeout`.
-fn run_with_timeout(cmd: &mut Command, input: &[u8], timeout: Duration) -> Result<(bool, String, String), String> {
+pub fn run_with_timeout(cmd: &mut Command, input: &[u8], timeout: Duration) -> Result<(bool, String, String), String> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     // Written and read on threads, so a large file can't fill a pipe and stall both sides.
     let mut stdin = child.stdin.take();

@@ -7055,6 +7055,7 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "markdown",
  "memchr",
  "notify",
  "polling",

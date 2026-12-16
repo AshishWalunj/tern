@@ -44,6 +44,8 @@ libc = "0.2"
 ignore = "0.4"
 memchr = "2"
 futures = "0.3"
+# The parser gpui-component's Markdown view uses, to try a document on first (src/markdown.rs).
+markdown = "1"
 # Watching repositories (FSEvents on macOS). gpui-component already builds it.
 notify = "9"
 # Reading the file:// URLs macOS opens Tern with. GPUI already builds it.

@@ -56,7 +56,7 @@ pub fn start(cx: &mut App) {
             });
         }
     });
-    let testing = std::env::var_os("TERN_TEST").is_some();
+    let testing = testing();
     if testing {
         record_prompts(cx);
     }
@@ -67,6 +67,11 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether a test drives this Tern.
+pub fn testing() -> bool {
+    std::env::var_os("TERN_TEST").is_some()
 }
 
 fn welcome_window(cx: &App) -> Option<AnyWindowHandle> {
