@@ -453,6 +453,8 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   diff's tab came first: the answer to "Save changes?" looked the tab up by its path, which both have. For the same
   reason **Replace**, when another program had changed the file, wrote nothing. Both now look it up by the tab's key
   (`tests/filetabs.mjs`).
+- Saving a new file over one open with unsaved changes in another tab closed that tab and lost them (issue #54):
+  the save dialog asks about the file on disk, not about the tab. Tern asks before it writes.
 
 ## Left out on purpose
 

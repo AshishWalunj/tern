@@ -277,6 +277,41 @@ try {
   check(r2.ok && fs.readFileSync(keep, 'utf8') === 'pasted from somewhere\n', 'saving it writes the text where you chose');
   check(s.tabs.includes('kept.md') && !s.tabs.includes('Untitled-1') && !s.activeDirty, `and the tab is that file now (${JSON.stringify(s.tabs)})`);
 
+  // Saving one over a file that another tab has unsaved changes to asks first: that tab goes, and its changes with it.
+  const inTab = async (text) => {
+    await send({ cmd: 'action', name: 'new_text_file' });
+    await waitFor((s) => s.tabs.includes('Untitled-1') && s.activeText === '');
+    await send({ cmd: 'editor_set', text });
+  };
+  const count = (s, name) => s.tabs.filter((t) => t === name).length;
+  const onDisk = () => fs.readFileSync(keep, 'utf8');
+  await send({ cmd: 'editor_set', text: 'changed, not saved\n' });
+  await inTab('from another tab\n');
+  let r3 = await send({ cmd: 'editor_save_as', path: keep });
+  let asked = (await send({ cmd: 'state' })).prompt;
+  check(!r3.ok && asked?.message === 'kept.md has unsaved changes in another tab.', `saving over a file with unsaved changes in another tab asks first (${JSON.stringify(asked)})`);
+  check(onDisk() === 'pasted from somewhere\n', 'and writes nothing yet');
+  if (asked) await send({ cmd: 'prompt', answer: 'Cancel' });
+  await sleep(200);
+  s = await state();
+  check(s.tabs.includes('kept.md') && s.activeText === 'from another tab\n' && s.activeDirty && onDisk() === 'pasted from somewhere\n', `Cancel keeps both tabs and the file (${JSON.stringify(s.tabs)})`);
+  const other = path.join(work, 'second.md');
+  await send({ cmd: 'editor_save_as', path: other });
+  await send({ cmd: 'open', path: keep });
+  s = await waitFor((s) => s.activeText === 'changed, not saved\n', 3000);
+  check(s.activeText === 'changed, not saved\n' && s.activeDirty, `the changes are still in their tab (${JSON.stringify(s.activeText)})`);
+  await inTab('the one to keep\n');
+  await send({ cmd: 'editor_save_as', path: keep });
+  if ((await send({ cmd: 'state' })).prompt) await send({ cmd: 'prompt', answer: 'Replace' });
+  s = await waitFor((s) => !s.activeDirty && !s.tabs.includes('Untitled-1'), 3000);
+  check(onDisk() === 'the one to keep\n' && count(s, 'kept.md') === 1 && s.activeText === 'the one to keep\n' && !s.activeDirty, `Replace writes the new text, in one tab (${JSON.stringify(s.tabs)})`);
+  // With nothing to lose in the other tab there is no question.
+  await inTab('over a saved one\n');
+  r3 = await send({ cmd: 'editor_save_as', path: other });
+  asked = (await send({ cmd: 'state' })).prompt;
+  s = await waitFor((s) => !s.tabs.includes('Untitled-1'), 3000);
+  check(r3.ok && !asked && count(s, 'second.md') === 1 && fs.readFileSync(other, 'utf8') === 'over a saved one\n', `saving over a file open without changes asks nothing (${JSON.stringify(s.tabs)})`);
+
   // The projects on top: saved (the old layout setting goes from the file), the tabs stay, ⌘1 is still the first
   // project, and a click on a project there shows it.
   const r = await send({ cmd: 'settings', op: 'projects', value: 'top' });

@@ -416,16 +416,34 @@ impl EditorArea {
             let Ok(Ok(Some(path))) = picked.await else { return };
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Some(ix) = this.tabs.iter().position(|t| t.untitled && t.path == key) {
-                    this.save_to(ix, path, close, window, cx);
+                    this.save_to(ix, path, close, false, window, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Write an untitled file's text to `path`; from then on the tab is that file.
-    fn save_to(&mut self, ix: usize, path: PathBuf, close: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Write an untitled file's text to `path`; from then on the tab is that file, and another tab of it
+    /// closes. Unless `force`, it asks first when that one has unsaved changes.
+    fn save_to(&mut self, ix: usize, path: PathBuf, close: bool, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) else { return false };
+        let other = self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. }));
+        if !close && !force && other.is_some_and(|other| self.tabs[other].is_edited(cx)) {
+            let message = format!("{} has unsaved changes in another tab.", paths::file_name(&path));
+            let answer = window.prompt(PromptLevel::Warning, &message, Some("Replace the file and lose those changes?"), &["Replace", "Cancel"], cx);
+            let key = self.tabs[ix].path.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await == Ok(0) {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Some(ix) = this.tabs.iter().position(|t| t.untitled && t.path == key) {
+                            this.save_to(ix, path, false, true, window, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            return false;
+        }
         let text = state.read(cx).text().to_string();
         if let Err(e) = std::fs::write(&path, &text) {
             self.tabs[ix].error = Some(format!("Could not save: {e}"));
@@ -438,7 +456,7 @@ impl EditorArea {
         }
         // The file it replaced may be open in another tab: this one shows it now.
         let mut ix = ix;
-        if let Some(other) = self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. })) {
+        if let Some(other) = other {
             self.tabs.remove(other);
             if other < ix {
                 ix -= 1;
@@ -460,7 +478,7 @@ impl EditorArea {
     /// Save the active untitled file to `path` without asking where (tests).
     pub fn save_active_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.active.filter(|&i| self.tabs.get(i).is_some_and(|t| t.untitled)) {
-            Some(ix) => self.save_to(ix, path, false, window, cx),
+            Some(ix) => self.save_to(ix, path, false, false, window, cx),
             None => false,
         }
     }
