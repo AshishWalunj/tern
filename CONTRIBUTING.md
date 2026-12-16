@@ -80,6 +80,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |
 | `src/terminal/complete.rs` | Path suggestions at the prompt: reading the typed command line, matching a folder's entries |
+| `src/terminal/status.rs` | What the program in a terminal says it is doing (OSC 7501), for the dots on tabs and projects |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
@@ -125,6 +126,7 @@ node tests/gitpanel.mjs                      # the Git header: a long branch nam
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
 node tests/welcome.mjs                       # the welcome window: a recent workspace opens in its place; ⌘W and ⇧⌘W close windows
+node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
 node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 

@@ -7057,6 +7057,7 @@ dependencies = [
  "libc",
  "memchr",
  "notify",
+ "polling",
  "schemars",
  "serde",
  "serde_json",

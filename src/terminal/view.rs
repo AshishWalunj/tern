@@ -21,6 +21,7 @@ use gpui_kit::*;
 use super::complete::{self, Entry, Word};
 use super::keys::{self, Mods};
 use super::mouse::{self, Wheel};
+use super::status::Status;
 use super::{GridSize, Session};
 use crate::explorer::DraggedPath;
 use crate::settings::Settings;
@@ -40,6 +41,8 @@ pub enum TerminalEvent {
     Info,
     /// A command finished and the shell is back at its prompt: files and git may have changed.
     CommandDone,
+    /// What the program says it is doing changed (`TerminalView::status`): only dots to draw.
+    Status,
     Exited,
     OpenFile {
         path: PathBuf,
@@ -83,6 +86,8 @@ pub struct TerminalView {
     pub state: TerminalState,
     session: Option<Session>,
     pub info: TermInfo,
+    /// What the program says it is doing, or how what it did ended.
+    pub status: Status,
     /// The project folder (`state.project`, or the folder the shell started in while that is
     /// missing) and its repository's top folder once looked up.
     project_dir: PathBuf,
@@ -139,6 +144,7 @@ impl TerminalView {
         }
         let mut view = TerminalView {
             info: TermInfo { cwd: state.cwd.clone(), ..Default::default() },
+            status: Status::Idle,
             project_dir: state.project.clone(),
             project_root: None,
             state,
@@ -268,8 +274,26 @@ impl TerminalView {
         if self.visible != visible {
             self.visible = visible;
             if visible {
+                self.set_status(self.status, cx);
                 cx.notify();
             }
+        }
+    }
+
+    fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        // That something finished or failed is news only until its terminal is looked at.
+        let status = if self.visible && status.is_over() { Status::Idle } else { status };
+        if status != self.status {
+            self.status = status;
+            cx.emit(TerminalEvent::Status);
+        }
+    }
+
+    /// A program that has ended no longer works or waits, though it may not have said so (it was
+    /// killed). That it finished or failed stays for the user to find, as the protocol asks.
+    fn program_ended(&mut self, cx: &mut Context<Self>) {
+        if !self.status.is_over() {
+            self.set_status(Status::Idle, cx);
         }
     }
 
@@ -336,6 +360,9 @@ impl TerminalView {
         }
         if woke {
             self.last_output = Instant::now();
+            if let Some(status) = self.session.as_ref().and_then(|s| s.news.take()) {
+                self.set_status(status, cx);
+            }
             if self.armed {
                 self.refresh_suggestions(cx);
             }
@@ -371,6 +398,9 @@ impl TerminalView {
         let quiet = self.last_output.elapsed() >= Duration::from_millis(300);
         let process = session.foreground();
         if process != self.info.process && (process.is_some() || quiet) {
+            if self.info.process.is_some() {
+                self.program_ended(cx);
+            }
             self.info.process = process.clone();
             cx.emit(TerminalEvent::Info);
         }
@@ -382,7 +412,9 @@ impl TerminalView {
         }
         // The shell is at its prompt and output has paused. Reading its folder is a system call,
         // so do it every time; git is asked only when the folder changed or a command finished.
-        let cwd = session.cwd().unwrap_or_else(|| self.info.cwd.clone());
+        let cwd = self.session.as_ref().and_then(Session::cwd).unwrap_or_else(|| self.info.cwd.clone());
+        // Also one too short-lived to be seen above, such as `cat` of a recorded report.
+        self.program_ended(cx);
         let moved = cwd != self.info.cwd;
         let after_command = self.command_pending && self.last_output > self.enter_at;
         let confirm = self.recheck && self.last_output > self.last_full_check;

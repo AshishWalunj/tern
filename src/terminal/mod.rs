@@ -3,6 +3,7 @@
 pub mod complete;
 pub mod keys;
 pub mod mouse;
+pub mod status;
 pub mod view;
 
 use std::borrow::Cow;
@@ -71,6 +72,8 @@ pub struct Session {
     controller: OwnedFd,
     shell_name: String,
     pub size: GridSize,
+    /// What the program last said it is doing.
+    pub news: status::News,
 }
 
 pub struct Spawned {
@@ -117,12 +120,14 @@ impl Session {
             ..Config::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        let news = status::News::default();
+        let pty = status::ReportingPty::new(pty, news.clone(), listener.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let sender = event_loop.channel();
         // The thread ends, and the shell is hung up, when the session is dropped.
         let _ = event_loop.spawn();
         let shell_name = crate::paths::file_name(Path::new(&shell));
-        Ok(Spawned { session: Session { term, sender, shell_pid, controller, shell_name, size }, events: rx, started_in, missing })
+        Ok(Spawned { session: Session { term, sender, shell_pid, controller, shell_name, size, news }, events: rx, started_in, missing })
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {

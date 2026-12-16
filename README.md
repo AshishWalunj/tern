@@ -176,6 +176,12 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Hand files to an agent by dragging them**: drop a screenshot on Claude Code to attach it.
 - **Background agents cost almost nothing**: terminals you aren't looking at keep running but aren't drawn.
 - **See what each project is running** at a glance in the list and on its tabs.
+- **See which agents are working, and which wait for you**: a dot on each terminal's tab and one per terminal on its
+  project, also for projects you aren't looking at. Blue is working, orange is waiting for an answer or approval; a
+  green ring is finished and a red one failed, until you look at that terminal, even if the program has ended. Claude
+  Code (2.1.295 or later) and Codex say this themselves, and so can any program or script, with the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). One that says nothing
+  shows nothing.
 
 ### Themes and settings
 

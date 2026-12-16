@@ -4,6 +4,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::terminal::status::{Status, Tally};
 use crate::theme::{self, c};
 
 /// A monochrome icon from the bundled set (Lucide), drawn in the current text colour.
@@ -119,6 +120,34 @@ pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
 /// A thin line between two areas.
 pub fn splitter_line() -> Div {
     div().w(px(1.)).h_full().flex_none().bg(c(theme::LINE))
+}
+
+/// A dot for what a terminal's program says it is doing: filled while that goes on, a ring once it
+/// is over. It stays still: each step of an animation draws the whole window again.
+fn status_dot(status: Status) -> Option<Div> {
+    let color = match status {
+        Status::Idle => return None,
+        Status::Working => theme::BLUE,
+        Status::Waiting => theme::ORANGE,
+        Status::Done => theme::GREEN,
+        Status::Failed => theme::RED,
+    };
+    let dot = div().size(px(7.)).flex_none().rounded_full();
+    Some(if status.is_over() { dot.border(px(1.5)).border_color(c(color)) } else { dot.bg(c(color)) })
+}
+
+/// The dots of a project's terminals, or of one, or None when none has anything to show.
+pub fn status_dots(tally: Tally) -> Option<Div> {
+    let total = tally.total();
+    if total == 0 {
+        return None;
+    }
+    let each = total <= Tally::MOST_DOTS;
+    let states = tally.0.into_iter().filter(|(_, n)| *n > 0);
+    Some(div().flex().flex_none().items_center().gap(px(3.)).children(states.flat_map(move |(status, n)| {
+        let count = (!each).then(|| div().text_size(px(10.5)).line_height(px(9.)).text_color(c(theme::MUTED)).child(n.to_string()));
+        (0..if each { n } else { 1 }).filter_map(move |_| status_dot(status)).chain(count)
+    })))
 }
 
 /// A draggable divider between panels.
