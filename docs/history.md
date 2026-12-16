@@ -456,6 +456,10 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   (`tests/filetabs.mjs`).
 - Saving a new file over one open with unsaved changes in another tab closed that tab and lost them (issue #54):
   the save dialog asks about the file on disk, not about the tab. Tern asks before it writes.
+- One file has two tabs when two projects with different unsaved edits to it are joined, and the key they share found
+  the first: closing or saving the second threw away or wrote the first's edits, and its menu acted on the first
+  (issue #55). Each tab now has an id, which questions and menus look it up by; the key only says what a tab shows
+  (`tests/filetabs.mjs`).
 
 ## Left out on purpose
 

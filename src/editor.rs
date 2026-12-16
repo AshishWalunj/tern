@@ -1,6 +1,7 @@
 //! The editor pane: file tabs (edit and save), diffs of changed files, image previews.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
@@ -60,7 +61,20 @@ enum Body {
     },
 }
 
+/// Tells a tab from all others while it is open, in any editor. Its path can't: one file has two tabs
+/// when two projects with different unsaved edits to it are joined (see `EditorArea::adopt`).
+#[derive(Clone, Copy, PartialEq)]
+struct TabId(u64);
+
+impl TabId {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        TabId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 struct Tab {
+    id: TabId,
     path: PathBuf,
     /// A text file with no name yet: `path` is only its name ("Untitled-1") until it is saved
     /// somewhere.
@@ -79,6 +93,7 @@ struct Tab {
 }
 
 impl Tab {
+    /// What the tab shows: a file, or which of its diffs. To find one tab again, use its `id`.
     fn key(&self) -> String {
         match &self.body {
             Body::Diff { commit: Some((hash, _)), .. } => format!("diff:{}:{}", hash, self.path.display()),
@@ -240,6 +255,11 @@ impl EditorArea {
         self.tabs.is_empty()
     }
 
+    /// Where a tab is now; None once it is closed.
+    fn place_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
     pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
     }
@@ -349,7 +369,7 @@ impl EditorArea {
                     Loaded::Image => Body::Image(RetainAllImageCache::new(cx)),
                     Loaded::Message(m) => Body::Message(m),
                 };
-                let tab = Tab { mtime: mtime(&path), path, untitled: false, preview, body, notice: None, dismissed: None, error: None };
+                let tab = Tab { id: TabId::new(), mtime: mtime(&path), path, untitled: false, preview, body, notice: None, dismissed: None, error: None };
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.preview && t.is_edited(cx)) {
                     t.preview = false;
                 }
@@ -400,7 +420,7 @@ impl EditorArea {
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.untitled_name();
         let body = self.text_body(&path, String::new(), true, true, window, cx);
-        let tab = Tab { mtime: None, path, untitled: true, preview: false, body, notice: None, dismissed: None, error: None };
+        let tab = Tab { id: TabId::new(), mtime: None, path, untitled: true, preview: false, body, notice: None, dismissed: None, error: None };
         let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.activate(at, window, cx);
@@ -594,6 +614,7 @@ impl EditorArea {
             }
             None => {
                 let tab = Tab {
+                    id: TabId::new(),
                     mtime: mtime(&path),
                     path,
                     untitled: false,
@@ -698,12 +719,11 @@ impl EditorArea {
                 &["Save", "Don't save", "Cancel"],
                 cx,
             );
-            // Not by its path: a diff of the same file has that too.
-            let key = tab.key();
+            let id = tab.id;
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(choice) = answer.await else { return };
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let Some(ix) = this.tabs.iter().position(|t| t.key() == key) else { return };
+                    let Some(ix) = this.place_of(id) else { return };
                     match choice {
                         0 if this.tabs[ix].untitled => this.save_as(ix, true, window, cx),
                         0 => {
@@ -766,11 +786,11 @@ impl EditorArea {
                 (format!("{name} changed on disk."), "Another program changed this file after you opened it. Replace it with your version?")
             };
             let answer = window.prompt(PromptLevel::Warning, &message, Some(detail), &["Replace", "Cancel"], cx);
-            let key = tab.key();
+            let id = tab.id;
             cx.spawn_in(window, async move |this, cx| {
                 if answer.await == Ok(0) {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if let Some(ix) = this.tabs.iter().position(|t| t.key() == key) {
+                        if let Some(ix) = this.place_of(id) {
                             this.save(ix, true, window, cx);
                         }
                     });
@@ -1085,19 +1105,19 @@ pub const DISK_CHECK: Duration = Duration::from_secs(2);
 type TabAction = fn(&mut EditorArea, usize, &Path, &mut Window, &mut Context<EditorArea>);
 
 /// The menu of the tab at `ix`, made when it opens. Tabs may open and close while it is up, so its
-/// items look the tab up by its key, and do nothing once it is closed.
+/// items look the tab up by its id, and do nothing once it is closed.
 fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
     move |mut menu, _, cx| {
         let Some(view) = editor.upgrade() else { return menu };
         let ed = view.read(cx);
         let Some(tab) = ed.tabs.get(ix) else { return menu };
-        let key = SharedString::from(tab.key());
+        let id = tab.id;
         let item = |label: &'static str, action: TabAction| {
-            let (editor, key) = (editor.clone(), key.clone());
+            let editor = editor.clone();
             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                 let _ = editor.update(cx, |ed, cx| {
-                    let found = ed.tabs.iter().enumerate().find(|(_, t)| t.key() == key).map(|(ix, t)| (ix, t.path.clone()));
-                    if let Some((ix, path)) = found {
+                    if let Some(ix) = ed.place_of(id) {
+                        let path = ed.tabs[ix].path.clone();
                         action(ed, ix, &path, window, cx);
                     }
                 });

@@ -1,7 +1,8 @@
 // Checks the editor's file tabs through the control socket (TERN_TEST=1), with real drags and clicks: a tab dragged
 // onto the terminal types its file's path, and each item of a tab's right-click menu works on the tab that was
-// clicked, not the active one, also when tabs open or close while the menu is open. Your clipboard's text is put
-// back afterwards. The shell is zsh without your own config (ZDOTDIR is a throwaway folder).
+// clicked, not the active one, also when tabs open or close while the menu is open. When two projects with different
+// unsaved edits to one file are joined, each of its two tabs is closed and saved as itself. Your clipboard's text is
+// put back afterwards. The shell is zsh without your own config (ZDOTDIR is a throwaway folder).
 // Build first: cargo build --features test-support   Usage: node tests/filetabs.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -101,9 +102,11 @@ try {
       if (s.tabs.length === n) throw new Error(`Close tab did not close ${s.tabs[0]}`);
     }
   };
-  // The middle of tab `i`: its name and what follows it (a diff's "changes") in the tab bar's 12.5 px text.
+  // The middle of tab `i`: its name and what follows it (a diff's "changes", the folder of two files with one name) in
+  // the tab bar's 12.5 px text.
   const tabX = (tabs, i) => {
-    const width = (t) => 47 + 6 * t.replace('diff:', '').length + (t.startsWith('diff:') ? 54 : 0);
+    const twice = (t) => tabs.filter((other) => other === t).length > 1;
+    const width = (t) => 47 + 6 * t.replace('diff:', '').length + (t.startsWith('diff:') ? 54 : twice(t) ? 24 : 0);
     return TABS.x + tabs.slice(0, i).reduce((x, t) => x + width(t), 0) + width(tabs[i]) / 2;
   };
   // Pointer input draws the window first. The second one draws the open menu, which a window behind others may not have
@@ -302,6 +305,76 @@ try {
   s = await waitFor((w) => w.panel === 'files' && w.files.includes('[web]') && w.selected === at('web/page.ts'));
   check(s.panel === 'files' && s.selected === at('web/page.ts') && s.files.at(-1) === '  page.ts', `and Show in Files selects it there (${s.selected}, ${s.files})`);
   await shot('filetabs-6-workspace.png');
+  await send({ cmd: 'action', name: 'toggle_files' });
+  await waitFor((w) => w.panel === null);
+  await closeAll();
+
+  // Two projects with different unsaved edits to one file are joined: it has two tabs, and each is closed and saved as
+  // itself, though they have one path.
+  await send({ cmd: 'settings', op: 'workspaces', value: 'off' });
+  await waitFor((w) => w.workspace === null);
+  const select = async (index) => {
+    await send({ cmd: 'project', op: 'select', index });
+    await waitFor((w) => w.projects[index]?.active);
+  };
+  const edit = async (text) => {
+    await send({ cmd: 'open', path: at('src/app.ts') });
+    await waitFor((w) => w.tabs.includes('app.ts') && w.activeText !== null);
+    await send({ cmd: 'editor_set', text });
+  };
+  // The move draws the window, so that the keyboard is in the editor and close_tab doesn't close the terminal.
+  const click = async (i, text) => {
+    const x = tabX(['app.ts', 'app.ts'], i);
+    await send({ cmd: 'mouse', x, y: TABS.y });
+    await send({ cmd: 'mouse', kind: 'move', x, y: TABS.y });
+    return waitFor((w) => w.activeText === text, 2000);
+  };
+  const onDisk = () => fs.readFileSync(at('src/app.ts'), 'utf8');
+  // The second terminal's project gets an edit of its own, then that terminal moves into the first's project.
+  const join = async () => {
+    await send({ cmd: 'tab', op: 'move', index: 1, value: null });
+    await waitFor((w) => w.projects.length === 2);
+    await select(1);
+    await edit('second\n');
+    await select(0);
+    await edit('first\n');
+    await send({ cmd: 'tab', op: 'move', index: 1, value: 'g1' });
+    return waitFor((w) => w.projects.length === 1 && w.tabs.length === 2);
+  };
+  write('src/app.ts', 'saved\n');
+  s = await join();
+  check(s.tabs.join() === 'app.ts,app.ts' && s.activeText === 'first\n' && s.activeDirty, `a file edited in two projects has two tabs once they are joined (${s.tabs}, ${JSON.stringify(s.activeText)})`);
+  await shot('filetabs-7-two-tabs.png');
+  s = await click(1, 'second\n');
+  check(s.activeText === 'second\n', `the second has the other project's edits (${JSON.stringify(s.activeText)})`);
+  await send({ cmd: 'action', name: 'close_tab' });
+  await send({ cmd: 'prompt', answer: "Don't save" });
+  s = await waitFor((w) => w.tabs.length === 1);
+  check(s.tabs.length === 1 && s.activeText === 'first\n' && s.activeDirty && onDisk() === 'saved\n', `Don't save on the second closes it and keeps the first's edits (${s.tabs}, ${JSON.stringify(s.activeText)})`);
+
+  s = await join();
+  await menu(s.tabs, 1, 'close');
+  await send({ cmd: 'prompt', answer: "Don't save" });
+  s = await waitFor((w) => w.tabs.length === 1);
+  check(s.tabs.length === 1 && s.activeText === 'first\n' && s.activeDirty, `so does Close tab in the second's menu (${s.tabs}, ${JSON.stringify(s.activeText)})`);
+
+  await join();
+  await click(1, 'second\n');
+  write('src/app.ts', 'theirs\n');
+  await send({ cmd: 'action', name: 'save' });
+  all = await full();
+  check(all.prompt?.message === 'app.ts changed on disk.', `saving the second over another program's change asks first (${JSON.stringify(all.prompt)})`);
+  await send({ cmd: 'prompt', answer: 'Replace' });
+  s = await waitFor((w) => !w.activeDirty, 2000);
+  check(onDisk() === 'second\n' && s.activeText === 'second\n' && !s.activeDirty, `Replace writes the second's text (${JSON.stringify(onDisk())})`);
+
+  await send({ cmd: 'editor_set', text: 'second, again\n' });
+  s = await click(0, 'first\n');
+  check(s.activeText === 'first\n' && s.activeDirty, `the first's edits are still there, unsaved (${JSON.stringify(s.activeText)})`);
+  await menu(s.tabs, 1, 'close');
+  await send({ cmd: 'prompt', answer: 'Save' });
+  s = await waitFor((w) => w.tabs.length === 1);
+  check(s.tabs.length === 1 && onDisk() === 'second, again\n' && s.activeText === 'first\n' && s.activeDirty, `Save writes the second's text and closes it, not the first (${JSON.stringify(onDisk())}, ${JSON.stringify(s.activeText)})`);
 
   await send({ cmd: 'quit' });
   close();
