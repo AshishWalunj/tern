@@ -93,6 +93,9 @@ pub struct ProjectView {
     pub open_files: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_file: Option<PathBuf>,
+    /// Which of the open files is the preview, the one the next file clicked takes the place of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel: Option<Panel>,
 }
@@ -261,6 +264,7 @@ impl Workspace {
             if !v.active_file.as_ref().is_some_and(|f| v.open_files.contains(f)) {
                 v.active_file = v.open_files.first().cloned();
             }
+            v.preview = v.preview.take().filter(|f| v.open_files.contains(f));
         }
         self.projects.retain(|_, v| !v.is_empty());
         let l = &mut self.layout;
@@ -278,7 +282,7 @@ impl Workspace {
     fn adopt_legacy_view(mut self) -> Self {
         if self.projects.is_empty() && (!self.open_files.is_empty() || self.layout.panel.is_some()) {
             let shown = self.terminals.iter().find(|t| self.active_terminal_id.as_ref() == Some(&t.id)).map(|t| project_key(&t.group)).unwrap_or_default();
-            let view = ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), panel: self.layout.panel };
+            let view = ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), preview: None, panel: self.layout.panel };
             self.projects.insert(shown, view);
         }
         self
@@ -583,6 +587,19 @@ mod tests {
         assert_eq!(w.projects[""].panel, Some(Panel::Files), "the terminals in no group are a project too");
         assert!(!w.projects.contains_key("gone"), "a project with no terminals left is dropped");
 
+        // Which file is the preview: one of the open ones, saved only when there is one.
+        let preview = |files: &str| {
+            let json = format!(r#"{{"workspaces":[{{"id":"w","name":"x","terminals":[{{"id":"a","cwd":"/p"}}],"projects":{{"":{files}}}}}]}}"#);
+            parse_state(&json).workspaces[0].projects[""].clone()
+        };
+        let with = preview(r#"{"openFiles":["/p/a.rs","/p/b.rs"],"preview":"/p/b.rs"}"#);
+        assert_eq!(with.preview, Some(PathBuf::from("/p/b.rs")));
+        assert_eq!(serde_json::from_value::<ProjectView>(serde_json::to_value(&with).unwrap()).unwrap(), with);
+        assert_eq!(preview(r#"{"openFiles":["/p/a.rs"],"preview":"/p/gone.rs"}"#).preview, None, "a preview that is not open is dropped");
+        let without = preview(r#"{"openFiles":["/p/a.rs"]}"#);
+        assert_eq!(without.preview, None, "an older file has none");
+        assert!(!serde_json::to_string(&without).unwrap().contains("preview"));
+
         // An older file has only the shown project's: they go to that project, and the others start empty.
         let old = parse_state(
             r#"{"workspaces":[{"id":"w","name":"x","activeTerminalId":"b","terminals":[
@@ -597,7 +614,7 @@ mod tests {
         assert_eq!(w.projects.len(), 1);
         assert_eq!(
             w.projects["g2"],
-            ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), panel: Some(Panel::Git) }
+            ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), preview: None, panel: Some(Panel::Git) }
         );
     }
 

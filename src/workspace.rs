@@ -142,7 +142,7 @@ struct Pane {
 impl Pane {
     fn view(&self, cx: &App) -> ProjectView {
         let ed = self.editor.read(cx);
-        ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), panel: self.panel }
+        ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), preview: ed.preview_file(), panel: self.panel }
     }
 }
 
@@ -447,6 +447,12 @@ impl WorkspaceView {
         self.later(cx, move |this, window, cx| this.pane.editor.update(cx, |ed, cx| ed.open(path, line, true, window, cx)));
     }
 
+    /// Show a file clicked in the file browser in the shown project's preview tab.
+    fn preview_file(&mut self, path: PathBuf, line: Option<(u32, u32)>, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
+        self.later(cx, move |this, window, cx| this.pane.editor.update(cx, |ed, cx| ed.preview(path, line, window, cx)));
+    }
+
     /// An empty text file with no name yet, in the shown project's editor, to paste into and read.
     fn on_new_text_file(&mut self, _: &NewTextFile, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
@@ -514,7 +520,7 @@ impl WorkspaceView {
         let git = cx.new(|cx| Repos::new(tree, window, cx));
         let editor = cx.new(EditorArea::new);
         let _subs = Self::pane_subs(&explorer, &git, &editor, cx);
-        editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), window, cx));
+        editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), saved.preview.as_ref(), window, cx));
         Pane { editor, explorer, git, panel: saved.panel, _subs }
     }
 
@@ -522,6 +528,7 @@ impl WorkspaceView {
         let (ed, ex) = (editor.downgrade(), explorer.downgrade());
         vec![
             cx.subscribe(explorer, |this, _, e: &ExplorerEvent, cx| match e {
+                ExplorerEvent::PreviewFile(p, line) => this.preview_file(p.clone(), line.map(|l| (l, 1)), cx),
                 ExplorerEvent::OpenFile(p, line) => this.open_file(p.clone(), line.map(|l| (l, 1)), cx),
                 // A folder in the project the file browser shows: the new terminal is in that project.
                 ExplorerEvent::NewTerminal(dir) => this.new_terminal_from_files(dir.clone(), cx),
@@ -600,7 +607,7 @@ impl WorkspaceView {
             if renamed {
                 self.ws.projects.remove(&left.key());
                 if let Some(saved) = self.ws.projects.remove(&owner.key()) {
-                    self.pane.editor.update(cx, |ed, cx| ed.restore(&saved.open_files, None, window, cx));
+                    self.pane.editor.update(cx, |ed, cx| ed.restore(&saved.open_files, None, None, window, cx));
                 }
             } else {
                 let pane = match self.away.remove(&owner) {
@@ -670,7 +677,7 @@ impl WorkspaceView {
                     None => {
                         // It becomes that owner's pane, with the files saved for it too.
                         if let Some(v) = self.ws.projects.remove(&to.key()) {
-                            pane.editor.update(cx, |ed, cx| ed.restore(&v.open_files, None, window, cx));
+                            pane.editor.update(cx, |ed, cx| ed.restore(&v.open_files, None, None, window, cx));
                         }
                         self.away.insert(to, pane);
                     }
@@ -683,7 +690,7 @@ impl WorkspaceView {
                 (None, Some(to)) => {
                     let Some(v) = saved else { continue };
                     match self.editor_of(&to) {
-                        Some(there) => there.update(cx, |ed, cx| ed.restore(&v.open_files, None, window, cx)),
+                        Some(there) => there.update(cx, |ed, cx| ed.restore(&v.open_files, None, None, window, cx)),
                         None => {
                             let there = self.ws.projects.entry(to.key()).or_default();
                             for f in v.open_files {
@@ -2013,7 +2020,7 @@ impl WorkspaceView {
             "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
             "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
             "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),
-            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(), "rendered": ed.test_rendered(cx), "activeCursor": ed.active_cursor(cx),
+            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(), "rendered": ed.test_rendered(cx), "activeCursor": ed.active_cursor(cx), "preview": ed.preview_file(),
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },

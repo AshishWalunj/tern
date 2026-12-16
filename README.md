@@ -119,6 +119,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **New file and new folder**, from the panel header or by right-clicking a folder. The header's buttons create in
   the folder you selected last (or next to the selected file); click the empty part of the list to create in the
   project's folder again. `src/routes/tags.ts` creates the folders too.
+- **Preview tab.** A click on a file or a search result shows it in one tab, its name in italic, that the next file
+  takes over. Double-click the file or its tab, or edit it, and it stays.
 - **Copy path** and **Show in Finder**: right-click a file or folder.
 - **Drag a file onto a terminal** to type its path, escaped for the shell. Files dragged in from Finder work too.
   Dropped from Finder on the title bar, the tab bar or the editor, a file opens in the editor instead, and a folder

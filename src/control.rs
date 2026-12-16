@@ -209,8 +209,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     }
 }
 
-/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines` (and `held` while a
-/// drag is held)/"drag" to `to_x`, `to_y`
+/// A real click (`mouse`: x, y, button "left"/"right", kind "click" (with `count` 2 for the second click of a
+/// double-click)/"move"/"scroll" with `lines` (and `held` while a drag is held)/"drag" to `to_x`, `to_y`
 /// (with `hold`, not let go until a "release" at x, y)/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
 /// "cmd-shift"; "capslock" with `on`; "modifiers" for only holding `mods`, or none), in logical window pixels.
@@ -284,8 +284,9 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         return json!({"ok": true});
     }
     if req["kind"] != "move" {
-        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
-        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+        let click_count = req["count"].as_u64().unwrap_or(1) as usize;
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }), cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }), cx);
     }
     json!({"ok": true})
 }

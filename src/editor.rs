@@ -45,7 +45,8 @@ enum Body {
         rendered: Option<(Entity<Rendered>, Subscription)>,
         _sub: Subscription,
     },
-    Image,
+    /// The picture goes from memory with its tab: GPUI's own cache keeps every image ever shown.
+    Image(Entity<RetainAllImageCache>),
     Message(String),
     /// Changes to a file (`base` says which), or (`commit`: short hash and subject) made by a
     /// commit. `patch` is the diff on display, to tell when it changes.
@@ -64,6 +65,9 @@ struct Tab {
     /// A text file with no name yet: `path` is only its name ("Untitled-1") until it is saved
     /// somewhere.
     untitled: bool,
+    /// Only being looked at, its name in italic: the next file clicked takes its place. One tab of
+    /// an editor at most, since only `EditorArea::open_tab` makes one and it replaces the last.
+    preview: bool,
     body: Body,
     /// When the file on disk last changed, as last read. For a diff, only whether there is a file:
     /// None once it is deleted.
@@ -85,6 +89,12 @@ impl Tab {
 
     fn is_dirty(&self) -> bool {
         matches!(self.body, Body::Text { dirty: true, .. })
+    }
+
+    /// Its text is not the saved one, even when no edit was reported: text still being composed (an
+    /// accent, Japanese) is reported only once it is done.
+    fn is_edited(&self, cx: &App) -> bool {
+        matches!(&self.body, Body::Text { state, saved, .. } if *state.read(cx).text() != saved.as_str())
     }
 
     /// Whether the tab stands for a file whose path is of use: not an untitled one's, nor that of a
@@ -116,8 +126,9 @@ fn watch_edits(state: &Entity<EditorState>, cx: &mut Context<EditorArea>) -> Sub
             return;
         }
         let now = state.read(cx).text().to_string();
-        let tab = this.tabs.iter_mut().find(|t| matches!(&t.body, Body::Text { state: s, .. } if *s == state));
-        if let Some(Body::Text { saved, dirty, .. }) = tab.map(|t| &mut t.body) {
+        let Some(ix) = this.tabs.iter().position(|t| matches!(&t.body, Body::Text { state: s, .. } if *s == state)) else { return };
+        this.keep(ix, cx);
+        if let Some(Body::Text { saved, dirty, .. }) = this.tabs.get_mut(ix).map(|t| &mut t.body) {
             let d = now != *saved;
             if d != *dirty {
                 *dirty = d;
@@ -242,6 +253,10 @@ impl EditorArea {
         self.active.and_then(|i| self.tabs.get(i)).filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone())
     }
 
+    pub fn preview_file(&self) -> Option<PathBuf> {
+        self.tabs.iter().find(|t| t.preview).map(|t| t.path.clone())
+    }
+
     pub fn tab_names(&self) -> Vec<String> {
         self.tabs
             .iter()
@@ -281,10 +296,12 @@ impl EditorArea {
 
     /// Replace the active file's text, as an edit (tests).
     pub fn set_active_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Body::Text { state, saved, dirty, .. }) = self.active.and_then(|i| self.tabs.get_mut(i)).map(|t| &mut t.body) {
+        let Some(ix) = self.active else { return };
+        if let Some(Body::Text { state, saved, dirty, .. }) = self.tabs.get_mut(ix).map(|t| &mut t.body) {
             *dirty = text != *saved;
             let state = state.clone();
             state.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.keep(ix, cx);
             cx.notify();
         }
     }
@@ -293,11 +310,12 @@ impl EditorArea {
         self.tabs.iter().filter(|t| t.is_dirty()).map(|t| paths::file_name(&t.path)).collect()
     }
 
-    /// Reopen saved tabs, skipping files that no longer exist.
-    pub fn restore(&mut self, files: &[PathBuf], active: Option<&PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reopen saved tabs, skipping files that no longer exist. `preview` is the one that was the
+    /// preview, for an editor with no tabs yet: files joining others come as normal tabs.
+    pub fn restore(&mut self, files: &[PathBuf], active: Option<&PathBuf>, preview: Option<&PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for f in files {
             if f.is_file() {
-                self.open(f.clone(), None, false, window, cx);
+                self.open_tab(f.clone(), preview == Some(f), None, false, window, cx);
             }
         }
         if let Some(i) = active.and_then(|a| self.tabs.iter().position(|t| &t.path == a)) {
@@ -306,20 +324,46 @@ impl EditorArea {
         self.changed(cx);
     }
 
+    /// Open a file in a normal tab, which stays until it is closed. The preview becomes one when it
+    /// is that file's.
     pub fn open(&mut self, path: PathBuf, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(path, false, line, focus, window, cx);
+    }
+
+    /// Show a file in the preview tab, in place of the one there, so looking through a folder keeps
+    /// one file in memory. A file that has a tab already is shown in that one, which stays as it is.
+    pub fn preview(&mut self, path: PathBuf, line: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(path, true, line, true, window, cx);
+    }
+
+    fn open_tab(&mut self, path: PathBuf, preview: bool, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && !matches!(t.body, Body::Diff { .. })) {
-            Some(ix) => ix,
+            Some(ix) => {
+                self.tabs[ix].preview &= preview;
+                ix
+            }
             None => {
                 let body = match load(&path) {
                     Loaded::Text(text) => self.text_body(&path, text, false, wraps(&path), window, cx),
                     Loaded::Missing => self.text_body(&path, String::new(), true, wraps(&path), window, cx),
-                    Loaded::Image => Body::Image,
+                    Loaded::Image => Body::Image(RetainAllImageCache::new(cx)),
                     Loaded::Message(m) => Body::Message(m),
                 };
-                let tab = Tab { mtime: mtime(&path), path, untitled: false, body, notice: None, dismissed: None, error: None };
-                let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
-                self.tabs.insert(at, tab);
-                at
+                let tab = Tab { mtime: mtime(&path), path, untitled: false, preview, body, notice: None, dismissed: None, error: None };
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.preview && t.is_edited(cx)) {
+                    t.preview = false;
+                }
+                match self.tabs.iter().position(|t| preview && t.preview) {
+                    Some(at) => {
+                        self.tabs[at] = tab;
+                        at
+                    }
+                    None => {
+                        let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
+                        self.tabs.insert(at, tab);
+                        at
+                    }
+                }
             }
         };
         self.active = Some(ix);
@@ -356,7 +400,7 @@ impl EditorArea {
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.untitled_name();
         let body = self.text_body(&path, String::new(), true, true, window, cx);
-        let tab = Tab { mtime: None, path, untitled: true, body, notice: None, dismissed: None, error: None };
+        let tab = Tab { mtime: None, path, untitled: true, preview: false, body, notice: None, dismissed: None, error: None };
         let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.activate(at, window, cx);
@@ -422,12 +466,13 @@ impl EditorArea {
     }
 
     /// Take the tabs out, to move them to another project's editor: all of them, or only those
-    /// with unsaved changes (the others close).
+    /// with unsaved changes (the others close). They arrive as normal tabs: the editor they go to
+    /// may have a preview of its own.
     pub fn take_tabs(&mut self, unsaved_only: bool, cx: &mut Context<Self>) -> Moved {
         let tabs = std::mem::take(&mut self.tabs);
         self.active = None;
         self.changed(cx);
-        Moved(tabs.into_iter().filter(|t| !unsaved_only || t.is_dirty()).collect())
+        Moved(tabs.into_iter().filter(|t| !unsaved_only || t.is_dirty()).map(|t| Tab { preview: false, ..t }).collect())
     }
 
     /// Open tabs taken from another project's editor, after the ones open here. A file already open
@@ -449,7 +494,7 @@ impl EditorArea {
             }
             match self.tabs.iter().position(|t| t.key() == tab.key()) {
                 Some(ix) if tab.is_dirty() && !self.tabs[ix].is_dirty() => self.tabs[ix] = tab,
-                Some(_) if !tab.is_dirty() => {}
+                Some(ix) if !tab.is_dirty() => self.tabs[ix].preview = false,
                 _ => self.tabs.push(tab),
             }
         }
@@ -534,6 +579,7 @@ impl EditorArea {
                     mtime: mtime(&path),
                     path,
                     untitled: false,
+                    preview: false,
                     body: Body::Diff { state, base, root, file, commit, patch },
                     notice: None,
                     dismissed: None,
@@ -558,6 +604,13 @@ impl EditorArea {
         self.active = Some(ix);
         self.focus_text(ix, window, cx);
         self.changed(cx);
+    }
+
+    /// Make the preview a normal tab, in its place.
+    fn keep(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.tabs.get_mut(ix).is_some_and(|t| std::mem::take(&mut t.preview)) {
+            self.changed(cx);
+        }
     }
 
     /// Put the keyboard in a text tab: in its source, or in what is shown in its place.
@@ -678,6 +731,7 @@ impl EditorArea {
             self.save_as(ix, false, window, cx);
             return false;
         }
+        self.keep(ix, cx);
         let Some(tab) = self.tabs.get_mut(ix) else { return false };
         let Body::Text { state, saved, dirty, is_new, .. } = &mut tab.body else { return false };
         if !*dirty && !*is_new && tab.notice.is_none() && !force {
@@ -832,8 +886,13 @@ impl EditorArea {
                     .when(active, |d| d.bg(c(theme::BG)).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(theme::AMBER))))
                     .hover(|s| s.text_color(c(theme::TEXT)))
                     .tooltip(ui::tooltip(paths::tildify(&tab.path, &paths::home())))
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
-                    .child(div().truncate().when(matches!(tab.body, Body::Diff { .. }), |d| d.italic()).child(name))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        this.activate(ix, window, cx);
+                        if e.click_count() >= 2 {
+                            this.keep(ix, cx);
+                        }
+                    }))
+                    .child(div().truncate().when(tab.preview, |d| d.italic()).child(name))
                     .when_some(kind, |d, k| d.child(div().text_size(px(11.)).text_color(c(theme::FAINT)).child(k)))
                     .child(
                         div()
@@ -940,13 +999,13 @@ impl EditorArea {
                 div().size_full().flex().items_center().justify_center().text_color(c(theme::MUTED)).child("No changes left to show here.").into_any_element()
             }
             Body::Diff { state, .. } => Diff::new(state).into_any_element(),
-            Body::Image => div()
+            Body::Image(cache) => div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .p(px(24.))
-                .child(img(tab.path.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain))
+                .child(img(tab.path.clone()).image_cache(cache).max_w_full().max_h_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
             Body::Message(msg) => {
                 let path = tab.path.clone();

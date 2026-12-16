@@ -28,7 +28,9 @@ const MAX_ENTRIES: usize = 5_000;
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
 pub enum ExplorerEvent {
-    /// Open a file, at a 1-based line when given.
+    /// Look at a file in the preview tab, at a 1-based line when given.
+    PreviewFile(PathBuf, Option<u32>),
+    /// Open a file in a tab of its own, at a 1-based line when given.
     OpenFile(PathBuf, Option<u32>),
     NewTerminal(PathBuf),
 }
@@ -123,6 +125,12 @@ pub struct Explorer {
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
+
+/// What a click on a file asks for. The first click of a double-click previews the file like any
+/// other, so a single click never waits to see whether a second one follows.
+fn clicked(e: &ClickEvent, path: PathBuf, line: Option<u32>) -> ExplorerEvent {
+    if e.click_count() >= 2 { ExplorerEvent::OpenFile(path, line) } else { ExplorerEvent::PreviewFile(path, line) }
+}
 
 /// Natural order: "file2" before "file10", ignoring case.
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
@@ -473,7 +481,7 @@ impl Explorer {
         }
     }
 
-    fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn click(&mut self, ix: usize, e: &ClickEvent, cx: &mut Context<Self>) {
         if let Some(Row::Root { path, .. }) = self.rows.get(ix) {
             // A workspace's folder folds and unfolds, and new items go in it.
             let path = path.clone();
@@ -499,7 +507,7 @@ impl Explorer {
             self.rebuild();
             cx.notify();
         } else {
-            cx.emit(ExplorerEvent::OpenFile(entry.path, None));
+            cx.emit(clicked(e, entry.path, None));
         }
     }
 
@@ -702,9 +710,9 @@ impl Explorer {
                             .when(selected, |d| d.bg(c(theme::RAISED)))
                             .when(!selected, |d| d.hover(|s| s.bg(c(theme::HOVER))))
                             .tooltip(ui::tooltip(paths::tildify(path, &paths::home())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, e, _, cx| {
                                 this.row_clicked = true;
-                                this.click(ix, cx);
+                                this.click(ix, e, cx);
                             }))
                             .on_drag(DraggedPath(drag), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at)))
                             .context_menu(move |menu, _, _| {
@@ -795,10 +803,10 @@ impl Explorer {
                             .pr(px(8.))
                             .when(active || selected, |d| d.bg(c(theme::RAISED)))
                             .when(!active && !selected, |d| d.hover(|s| s.bg(c(theme::HOVER))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, e, _, cx| {
                                 // Not also a click on the list around it, which selects nothing.
                                 this.row_clicked = true;
-                                this.click(ix, cx);
+                                this.click(ix, e, cx);
                             }))
                             .on_drag(DraggedPath(entry.path.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(name.clone(), at)))
                             .context_menu(move |menu, _, _| {
@@ -873,7 +881,7 @@ impl Explorer {
                             .gap(px(6.))
                             .px(px(12.))
                             .hover(|s| s.bg(c(theme::HOVER)))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::OpenFile(open.clone(), None))))
+                            .on_click(cx.listener(move |_, e, _, cx| cx.emit(clicked(e, open.clone(), None))))
                             .on_drag(DraggedPath(drag), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at)))
                             .child(div().flex_none().text_color(c(theme::FAINT)).child(ui::icon("icons/file.svg", 13.)))
                             .child(div().flex_none().text_color(c(theme::TEXT)).child(name.clone()))
@@ -893,7 +901,7 @@ impl Explorer {
                             .pl(px(18.))
                             .pr(px(8.))
                             .hover(|s| s.bg(c(theme::HOVER)))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::OpenFile(open.clone(), Some(line_no)))))
+                            .on_click(cx.listener(move |_, e, _, cx| cx.emit(clicked(e, open.clone(), Some(line_no)))))
                             .child(div().w(px(30.)).flex_none().text_right().text_size(px(11.)).text_color(c(theme::FAINT)).child(line.to_string()))
                             .child(
                                 div()
