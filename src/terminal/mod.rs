@@ -2,6 +2,7 @@
 
 pub mod complete;
 pub mod keys;
+pub mod links;
 pub mod mouse;
 pub mod status;
 pub mod view;

@@ -5,6 +5,7 @@ mod actions;
 mod app;
 mod arrange;
 mod branches;
+mod browser;
 mod control;
 mod editor;
 mod explorer;

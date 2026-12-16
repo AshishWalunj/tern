@@ -79,6 +79,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |
+| `src/terminal/links.rs` | Finding the web address, hyperlink or path under the pointer, over wrapped rows |
 | `src/terminal/complete.rs` | Path suggestions at the prompt: reading the typed command line, matching a folder's entries |
 | `src/terminal/status.rs` | What the program in a terminal says it is doing (OSC 7501), for the dots on tabs and projects |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
@@ -92,6 +93,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
 | `src/settings_page.rs` | The Settings page shown in place of the terminals |
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
+| `src/browser.rs` | Opening web links from terminals, in Chrome or the default browser |
 | `src/update.rs` | Updates from GitHub releases: checking, downloading, checking the download, replacing the app |
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
@@ -113,6 +115,7 @@ cargo build --features test-support          # a debug build the end-to-end test
 node tests/smoke.mjs                         # terminals, files, editor and git against a throwaway repository
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
+node tests/links.mjs                         # links under ⌘ and ⌘-click: addresses, paths, folders, wrapped lines, hyperlinks, ssh
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
 node tests/dock.mjs                          # files and folders dropped on the Dock icon, and what lights up while files are dragged over the window
 node tests/filetabs.mjs                      # an open file's tab: dragging it onto a terminal, its right-click menu (uses your clipboard)
@@ -269,6 +272,7 @@ macOS-specific parts are:
 - `src/control.rs`: a Unix socket for the `tern` command and tests (a named pipe on Windows).
 - `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
 - `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.
+- `src/browser.rs`: Chrome is started with `open -b`; where that fails, the default browser opens the link.
 - `src/app.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
 - `scripts/bundle.sh`: the `.app` bundle.
 

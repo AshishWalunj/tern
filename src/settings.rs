@@ -48,6 +48,17 @@ pub enum NewTerminalIn {
     Ask,
 }
 
+/// What opens a web link clicked in a terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkBrowser {
+    /// Google Chrome, or the default browser where it isn't installed.
+    #[default]
+    Chrome,
+    /// The default browser.
+    System,
+}
+
 /// Where the projects go, and what each project in the list shows under its name. (The key is
 /// still `terminalList`: the list once held terminals, and renaming it would reset these.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +108,7 @@ pub struct SettingsFile {
     pub font_size: f32,
     pub terminal_list: TerminalList,
     pub colors: ColorOverrides,
+    pub open_links_in: LinkBrowser,
     /// Look for a new release when Tern starts and every six hours.
     pub check_for_updates: bool,
     /// Keys Tern does not know, kept so rewriting the file does not lose them.
@@ -112,6 +124,7 @@ impl Default for SettingsFile {
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
             colors: ColorOverrides::default(),
+            open_links_in: LinkBrowser::default(),
             check_for_updates: true,
             other: Map::new(),
         }
@@ -371,6 +384,14 @@ mod tests {
         assert!(parse(r#"{"theme": "light",}"#).is_err());
         assert!(parse(r#"{"theme": "sepia"}"#).is_err());
         assert!(parse(r#"{"terminalList": {"projects": "right"}}"#).is_err());
+    }
+
+    #[test]
+    fn links_open_in_chrome_unless_told_otherwise() {
+        assert_eq!(parse("{}").unwrap().0.open_links_in, LinkBrowser::Chrome);
+        let (f, problems) = parse(r#"{"openLinksIn": "system"}"#).unwrap();
+        assert_eq!((f.open_links_in, problems.len()), (LinkBrowser::System, 0));
+        assert!(parse(r#"{"openLinksIn": "/bin/sh"}"#).is_err());
     }
 
     #[test]

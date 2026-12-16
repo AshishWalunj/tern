@@ -274,6 +274,8 @@ impl WorkspaceView {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
+                // ⌘ let go in another app (a link opened it, or ⌘Tab) is not heard here.
+                this.hover_links(false, window, cx);
                 if this.window_active {
                     this.sync_component_accent(cx);
                     this.refresh_panels(cx);
@@ -402,7 +404,32 @@ impl WorkspaceView {
                     self.remove_terminal(ix, cx);
                 }
             }
-            TerminalEvent::OpenFile { path, line, column } => self.open_file(path.clone(), line.map(|l| (l, column.unwrap_or(1))), cx),
+            TerminalEvent::OpenFile { path, line, column } => {
+                self.open_file(path.clone(), line.map(|l| (l, column.unwrap_or(1))), cx);
+                // Selected in Files too, but only when it is open: opening it would move the text under the pointer.
+                if self.pane.panel == Some(Panel::Files) {
+                    let path = path.clone();
+                    self.later(cx, move |this, window, cx| {
+                        this.pane.explorer.update(cx, |ex, cx| ex.reveal(&path, window, cx));
+                    });
+                }
+            }
+            TerminalEvent::OpenFolder(path) => {
+                let path = path.clone();
+                self.later(cx, move |this, window, cx| {
+                    if !this.reveal_in_files(&path, window, cx) {
+                        this.show_notice(format!("{} is outside this project, so Files can't show it.", paths::tildify(&path, &paths::home())), true, cx);
+                    }
+                });
+            }
+            TerminalEvent::Notice(text) => self.show_notice(text, true, cx),
+        }
+    }
+
+    /// ⌘ was pressed or let go: the shown terminal marks the link under the pointer, or stops.
+    fn hover_links(&mut self, command: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
+            t.update(cx, |t, cx| t.hover_links(command, window, cx));
         }
     }
 
@@ -1946,7 +1973,7 @@ impl WorkspaceView {
                 serde_json::json!({
                     "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
-                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(),
+                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(),
                     "suggestions": suggestions, "suggested": suggested,
                 })
             })
@@ -1986,7 +2013,7 @@ impl WorkspaceView {
             "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
             "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
             "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),
-            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(), "rendered": ed.test_rendered(cx),
+            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(), "rendered": ed.test_rendered(cx), "activeCursor": ed.active_cursor(cx),
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
@@ -3448,6 +3475,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &RenameWorkspace, window, cx| this.start_rename_workspace(window, cx)))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
+            // Here rather than in the terminal, which hears of keys only while it has focus: a ⌘-clicked file
+            // opens in the editor and takes it, with ⌘ still down.
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| this.hover_links(e.modifiers.platform, window, cx)))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(
                 MouseButton::Left,

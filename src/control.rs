@@ -59,6 +59,7 @@ pub fn start(cx: &mut App) {
     let testing = testing();
     if testing {
         record_prompts(cx);
+        crate::browser::record(cx);
     }
     cx.spawn(async move |cx| {
         while let Some((req, reply)) = rx.next().await {
@@ -120,7 +121,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 windows.push(state);
             }
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
-            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "prompt": prompt_state(cx)})
+            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "prompt": prompt_state(cx), "opened": crate::browser::test_state(cx)})
         }
         "prompt" => answer_prompt(req["answer"].as_str().unwrap_or(""), cx),
         "settings" => {
@@ -212,7 +213,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
 /// drag is held)/"drag" to `to_x`, `to_y`
 /// (with `hold`, not let go until a "release" at x, y)/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
-/// "cmd-shift"; "capslock" with `on`), in logical window pixels.
+/// "cmd-shift"; "capslock" with `on`; "modifiers" for only holding `mods`, or none), in logical window pixels.
 fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     draw_now(window, cx);
     let mods = req["mods"].as_str().unwrap_or("");
@@ -225,8 +226,8 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     };
     if req["cmd"] == "key" {
         let key = req["key"].as_str().unwrap_or("").to_string();
-        if key == "capslock" {
-            // Caps Lock turned on or off (`on`), as macOS reports it: a change of modifiers.
+        if key == "capslock" || key == "modifiers" {
+            // Caps Lock turned on or off (`on`), or ⌘ and the like pressed or let go, as macOS reports them.
             let capslock = Capslock { on: req["on"] == true };
             window.dispatch_event(PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers, capslock }), cx);
             return json!({"ok": true});

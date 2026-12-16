@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::actions::CloseSettings;
 use crate::paths;
-use crate::settings::{self, DEFAULT_FONT_SIZE, NewTerminalIn, ProjectList, Settings, ThemeChoice};
+use crate::settings::{self, DEFAULT_FONT_SIZE, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::ui;
 use crate::update::{self, Status, Updates};
@@ -59,7 +59,7 @@ impl Section {
     fn blurb(self) -> &'static str {
         match self {
             Section::Appearance => "How Tern looks.",
-            Section::Terminal => "The text in your terminals.",
+            Section::Terminal => "The text in your terminals, and the links in it.",
             Section::Projects => "Where your projects go, and what each one shows.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
             Section::Updates => "New versions of Tern, from its releases on GitHub.",
@@ -266,7 +266,17 @@ impl SettingsPage {
             menu
         });
         let set_size = |size: f32, cx: &mut App| settings::update(cx, |f| f.font_size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
-        vec![group(
+        let chrome = s.file.open_links_in == LinkBrowser::Chrome;
+        let open_in = |browser: LinkBrowser| Box::new(move |cx: &mut App| settings::update(cx, |f| f.open_links_in = browser));
+        let links = row(
+            "Open web links in",
+            "⌘-click a link in a terminal to open it. Without Chrome installed, your default browser opens it.",
+            segmented(vec![
+                ("links-chrome", "Google Chrome", chrome, open_in(LinkBrowser::Chrome)),
+                ("links-system", "Default browser", !chrome, open_in(LinkBrowser::System)),
+            ]),
+        );
+        let text = group(
             "Text",
             vec![
                 row("Font", "Automatic picks JetBrains Mono when installed, else SF Mono, else Menlo.", font_menu),
@@ -293,7 +303,8 @@ impl SettingsPage {
                         })),
                 ),
             ],
-        )]
+        );
+        vec![text, group("Links", vec![links])]
     }
 
     fn projects(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

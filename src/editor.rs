@@ -259,6 +259,14 @@ impl EditorArea {
         }
     }
 
+    /// The line and column the cursor is at in the active file, counted from 1 (tests).
+    pub fn active_cursor(&self, cx: &App) -> Option<[u32; 2]> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { state, .. }) => Some(state.read(cx).cursor_position()).map(|p| [p.line + 1, p.character + 1]),
+            _ => None,
+        }
+    }
+
     /// The diff on display, when the active tab is a diff (tests).
     pub fn active_patch(&self) -> Option<String> {
         match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {

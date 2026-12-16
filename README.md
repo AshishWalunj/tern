@@ -104,8 +104,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   prompt, a list under it shows the files and folders that match, read from that folder; after `cd`, `pushd` and
   `rmdir` it lists only folders. ↑/↓ pick an entry, Tab types it (a folder's own entries are listed next), Escape
   closes the list. Programs you run (vim, Claude Code, ssh) get every key untouched.
-- **Paths and links you can click.** ⌘-click `src/app.ts:12:5` in any output to open the file at that line, or a
-  link to open it in the browser. `tern <file>` opens a file from the shell.
+- **Paths and links you can click.** Hold ⌘ over any output, Claude Code's and Codex's included, and the link under
+  the pointer is underlined. ⌘-click `src/app.ts:12:5` to open the file at that line, a folder to show it in Files,
+  or a web link to open it in the browser. Paths are looked for in the terminal's folder, then in the project's;
+  under ssh only web links open. `tern <file>` opens a file from the shell.
 - **Selecting text.** Drag a selection past the top or bottom of the terminal and it keeps scrolling while you hold
   it there; turning the wheel mid-drag grows it too. Double-click selects a word, triple-click a line.
 
@@ -313,6 +315,7 @@ current value, so the file always shows what you can set.
     "dark": { "accent": "#e9a84c" },
     "light": {}
   },
+  "openLinksIn": "chrome",
   "checkForUpdates": true
 }
 ```
@@ -324,6 +327,7 @@ current value, so the file always shows what you can set.
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
+| `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
 | `checkForUpdates` | `true` to look for a new release when Tern starts and every six hours (updating always waits for you), `false` to check only when asked |
 
 Colour names: `background`, `sidebar`, `selected`, `hover`, `surface`, `border`, `borderStrong`, `borderHover`,

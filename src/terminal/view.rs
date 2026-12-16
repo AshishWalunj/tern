@@ -1,4 +1,4 @@
-//! Draws a terminal and handles typing, selection, scrolling and ⌘-click on paths.
+//! Draws a terminal and handles typing, selection, scrolling and ⌘-click on links and paths.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -20,6 +20,7 @@ use gpui_kit::*;
 
 use super::complete::{self, Entry, Word};
 use super::keys::{self, Mods};
+use super::links::{LogicalLine, Span, Target};
 use super::mouse::{self, Wheel};
 use super::status::Status;
 use super::{GridSize, Session};
@@ -27,7 +28,7 @@ use crate::explorer::DraggedPath;
 use crate::settings::Settings;
 use crate::store::TerminalState;
 use crate::theme::{self, c, ca};
-use crate::{ClearTerminal, git, paths, ui};
+use crate::{ClearTerminal, browser, git, paths, ui};
 
 const PAD_X: f32 = 14.;
 const PAD_Y: f32 = 10.;
@@ -49,6 +50,9 @@ pub enum TerminalEvent {
         line: Option<u32>,
         column: Option<u32>,
     },
+    OpenFolder(PathBuf),
+    /// Something to tell the user, such as a clicked path that isn't there.
+    Notice(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,6 +84,13 @@ struct Layout {
     origin: Point<Pixels>,
     cell_w: Pixels,
     line_h: Pixels,
+    hitbox: HitboxId,
+}
+
+/// The place under the pointer while ⌘ is held, and the link there.
+struct Hover {
+    point: GridPoint,
+    link: Option<Span>,
 }
 
 pub struct TerminalView {
@@ -115,6 +126,8 @@ pub struct TerminalView {
     /// and the cell it was last told about (motion within one cell is not reported).
     reported: Option<mouse::Button>,
     report_cell: Option<(usize, usize)>,
+    /// Set only while ⌘ is held with the pointer over the terminal.
+    hover: Option<Hover>,
     scroll_px: f32,
     error: Option<String>,
     exited: bool,
@@ -163,6 +176,7 @@ impl TerminalView {
             drag_at: None,
             reported: None,
             report_cell: None,
+            hover: None,
             scroll_px: 0.,
             error: None,
             exited: false,
@@ -238,6 +252,16 @@ impl TerminalView {
         self.session.as_ref().and_then(|s| s.term.lock().selection_to_string())
     }
 
+    /// The text of the link underlined under the pointer (for tests).
+    pub fn link_text(&self) -> Option<String> {
+        let span = self.hover.as_ref()?.link.as_ref()?;
+        let term = self.session.as_ref()?.term.lock();
+        let (grid, lines) = (term.grid(), term.topmost_line()..=term.bottommost_line());
+        let rows = span.rows().filter(|(line, cols)| lines.contains(&Line(*line)) && cols.end <= term.columns());
+        let cells = rows.flat_map(|(line, cols)| cols.map(move |col| &grid[Line(line)][Column(col)]));
+        Some(cells.filter(|c| !c.flags.contains(Flags::WIDE_CHAR_SPACER)).map(|c| c.c).collect())
+    }
+
     /// Folder to save. While still in the fallback folder, the original (missing) folder is kept
     /// so a drive that is not connected right now does not lose the path.
     pub fn saved_cwd(&mut self) -> PathBuf {
@@ -273,6 +297,7 @@ impl TerminalView {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
+            self.hover = None;
             if visible {
                 self.set_status(self.status, cx);
                 cx.notify();
@@ -833,9 +858,10 @@ impl TerminalView {
     }
 
     /// The pointer moved over the terminal with no drag going on: programs that asked for all
-    /// motion (Claude Code highlights what is under the pointer) are told about it.
+    /// motion (Claude Code highlights what is under the pointer) are told about it. With ⌘ held the
+    /// pointer is Tern's, for links, as the click is.
     fn hover_move(&mut self, e: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
-        if self.selecting || self.reported.is_some() || e.pressed_button.is_some() || !self.reports_mouse(&e.modifiers) {
+        if self.selecting || self.reported.is_some() || e.pressed_button.is_some() || e.modifiers.platform || !self.reports_mouse(&e.modifiers) {
             return;
         }
         if self.screen_cell(e.position) != self.report_cell {
@@ -978,48 +1004,89 @@ impl TerminalView {
         }
     }
 
-    /// ⌘-click: open a file path (at its line) or a web link under the pointer.
-    fn open_at(&mut self, point: GridPoint, cx: &mut Context<Self>) {
-        let Some(s) = &self.session else { return };
-        let text: String = {
-            let term = s.term.lock();
-            let row = &term.grid()[point.line];
-            (0..term.columns()).map(|c| row[Column(c)].c).collect()
-        };
-        let col = point.column.0;
-        // Character index equals column here, because the row was read one cell per column.
-        if let Some(url) = url_at(&text, col) {
-            cx.open_url(&url);
-            return;
-        }
-        let home = paths::home();
-        for m in paths::find_path_candidates(&text) {
-            let end = m.start + m.text.chars().count();
-            if col < m.start || col >= end {
-                continue;
-            }
-            let path = paths::resolve(&self.info.cwd, &m.path, &home);
-            if path.is_file() {
-                cx.emit(TerminalEvent::OpenFile { path, line: m.line, column: m.column });
-            }
-            return;
-        }
-    }
-}
+    // ---------- links ----------
 
-fn url_at(text: &str, col: usize) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut start = col.min(chars.len());
-    while start > 0 && !chars[start - 1].is_whitespace() {
-        start -= 1;
+    /// The link at `point` and the cells it covers.
+    fn link_at(&self, point: GridPoint) -> Option<(Target, Span)> {
+        let s = self.session.as_ref()?;
+        // Read with the terminal locked and followed with it free: looking for a path can wait on the disk.
+        let line = LogicalLine::read(&s.term.lock(), point);
+        let (home, root) = (paths::home(), self.root());
+        // Agents often print paths from the repository's top folder, whatever folder the shell is in.
+        let from = [&self.info.cwd, &root];
+        line.link(&|name| {
+            let tried = if self.is_remote() {
+                0
+            } else if name.starts_with(['/', '~']) || root == self.info.cwd {
+                1
+            } else {
+                2
+            };
+            let mut paths = from[..tried].iter().map(|base| paths::resolve(base, name, &home));
+            // Nothing but a file or a folder: reading a device or a pipe might never end.
+            paths.find(|p| p.metadata().is_ok_and(|m| m.is_file() || m.is_dir()))
+        })
     }
-    let mut end = col.min(chars.len());
-    while end < chars.len() && !chars[end].is_whitespace() {
-        end += 1;
+
+    /// A program that shows another computer's terminal is running, so the paths on screen are that computer's.
+    fn is_remote(&self) -> bool {
+        matches!(self.info.process.as_deref(), Some("ssh" | "autossh" | "mosh" | "mosh-client" | "et"))
     }
-    let word: String = chars[start..end].iter().collect();
-    let word = word.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | ',' | '.'));
-    (word.starts_with("http://") || word.starts_with("https://")).then(|| word.to_string())
+
+    /// ⌘-click: open the file (at its line), folder or address under the pointer.
+    fn open_at(&mut self, point: GridPoint, cx: &mut Context<Self>) {
+        match self.link_at(point).map(|(target, _)| target) {
+            Some(Target::Url(url)) => browser::open(url, cx),
+            Some(Target::Path { path, .. }) if path.is_dir() => cx.emit(TerminalEvent::OpenFolder(path)),
+            Some(Target::Path { path, line, column }) => cx.emit(TerminalEvent::OpenFile { path, line, column }),
+            Some(Target::Missing(path)) if self.is_remote() => cx.emit(TerminalEvent::Notice(format!("{path} is on another computer, so Tern can't open it."))),
+            Some(Target::Missing(path)) => cx.emit(TerminalEvent::Notice(format!("Can't find {path}."))),
+            None => {}
+        }
+    }
+
+    /// The cells of the link to underline at `point`.
+    fn followable(&self, point: GridPoint) -> Option<Span> {
+        self.link_at(point).filter(|(target, _)| !matches!(target, Target::Missing(_))).map(|(_, span)| span)
+    }
+
+    /// Follows the pointer while ⌘ is held, to underline the link it is on. Called for every move in the
+    /// window and for ⌘ itself, so it does nothing without ⌘ and looks again only on another cell.
+    pub fn hover_links(&mut self, command: bool, window: &Window, cx: &mut Context<Self>) {
+        // Not `is_hovered`, which is false after typing until the pointer moves.
+        let over = command && self.layout.get().is_some_and(|l| l.hitbox.should_handle_scroll(window));
+        let point = if over { self.grid_point(window.mouse_position()).map(|(point, _)| point) } else { None };
+        if point == self.hover.as_ref().map(|h| h.point) {
+            return;
+        }
+        let before = self.hover.take().and_then(|h| h.link);
+        self.hover = point.map(|point| Hover { point, link: self.followable(point) });
+        if before.as_ref() != self.hover.as_ref().and_then(|h| h.link.as_ref()) {
+            cx.notify();
+        }
+    }
+
+    /// Lines to draw under the link the pointer is on. A frame drawn while ⌘ is held may be there for new
+    /// output, a scroll or another size, so the link is looked up again rather than drawn where it was.
+    fn link_underline(&mut self, bounds: &Bounds<Pixels>, window: &Window) -> Vec<Bounds<Pixels>> {
+        let (Some(_), Some(l), Some(s)) = (self.hover.take(), self.layout.get(), &self.session) else { return vec![] };
+        if !bounds.contains(&window.mouse_position()) {
+            return vec![]; // a file opened beside the terminal and took the place under the pointer
+        }
+        let (offset, rows) = {
+            let term = s.term.lock();
+            (term.grid().display_offset() as i32, term.screen_lines() as i32)
+        };
+        self.hover = self.grid_point(window.mouse_position()).map(|(point, _)| Hover { point, link: self.followable(point) });
+        let Some(span) = self.hover.as_ref().and_then(|h| h.link.as_ref()) else { return vec![] };
+        let shown = span.rows().map(|(line, cols)| (line + offset, cols)).filter(|(row, _)| (0..rows).contains(row));
+        shown
+            .map(|(row, cols)| {
+                let at = point(l.origin.x + l.cell_w * cols.start as f32, l.origin.y + l.line_h * (row + 1) as f32 - px(2.));
+                Bounds::new(at, size(l.cell_w * cols.len() as f32, px(1.)))
+            })
+            .collect()
+    }
 }
 
 // ---------- colours ----------
@@ -1074,7 +1141,9 @@ struct Frame {
     backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
     text: Vec<TextPiece>,
     cursor: Vec<(Bounds<Pixels>, Hsla)>,
+    link: Vec<Bounds<Pixels>>,
     line_h: Pixels,
+    hitbox: Hitbox,
 }
 
 #[derive(Clone, PartialEq)]
@@ -1105,7 +1174,8 @@ fn build_frame(
     let cell_w = ts.advance(font_id, font_size, 'm').map(|s| s.width).unwrap_or(px(8.));
     let line_h = (font_size * 1.3).round();
     let origin = point(bounds.origin.x + px(PAD_X), bounds.origin.y + px(PAD_Y));
-    layout_out.set(Some(Layout { origin, cell_w, line_h }));
+    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+    layout_out.set(Some(Layout { origin, cell_w, line_h, hitbox: hitbox.id }));
 
     let cols = (f32::from(bounds.size.width - px(PAD_X * 2.)) / f32::from(cell_w)).floor().max(2.) as u16;
     let rows = (f32::from(bounds.size.height - px(PAD_Y * 2.)) / f32::from(line_h)).floor().max(1.) as u16;
@@ -1118,7 +1188,7 @@ fn build_frame(
     let selection = content.selection;
     let default_bg = c(theme::BG);
 
-    let mut frame = Frame { backgrounds: vec![], text: vec![], cursor: vec![], line_h };
+    let mut frame = Frame { backgrounds: vec![], text: vec![], cursor: vec![], link: vec![], line_h, hitbox };
     let cell_x = |col: usize| origin.x + cell_w * col as f32;
     let row_y = |row: i32| origin.y + line_h * row as f32;
 
@@ -1284,7 +1354,9 @@ impl Render for TerminalView {
                             }
                         });
                     };
-                    build_frame(&term, bounds, family, px(font_size), focused, &layout, &mut resize, window)
+                    let mut frame = build_frame(&term, bounds, family, px(font_size), focused, &layout, &mut resize, window);
+                    frame.link = weak.update(cx, |this, _| this.link_underline(&frame.hitbox.bounds, window)).unwrap_or_default();
+                    frame
                 },
                 move |_, frame, window, cx| {
                     for (b, color) in frame.backgrounds {
@@ -1296,12 +1368,21 @@ impl Render for TerminalView {
                     for (b, color) in frame.cursor {
                         window.paint_quad(fill(b, color));
                     }
+                    if !frame.link.is_empty() {
+                        window.set_cursor_style(CursorStyle::PointingHand, &frame.hitbox);
+                    }
+                    for line in frame.link {
+                        window.paint_quad(fill(line, c(theme::BLUE)));
+                    }
                     // A drag that started here is followed over the whole window and past its edges:
                     // the terminal's own handlers only hear the pointer while it is over the terminal.
                     let moved = drag.clone();
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble {
-                            let _ = moved.update(cx, |this, cx| this.drag_move(e, window, cx));
+                            let _ = moved.update(cx, |this, cx| {
+                                this.drag_move(e, window, cx);
+                                this.hover_links(e.modifiers.platform, window, cx);
+                            });
                         }
                     });
                     let released = drag.clone();
