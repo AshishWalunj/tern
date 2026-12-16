@@ -1,6 +1,7 @@
 // Checks links in a terminal through the control socket (TERN_TEST=1), with real pointer moves, ⌘ and ⌘-clicks on
 // text a program printed: web addresses, paths with a line and column, folders, paths with spaces, wrapped lines,
-// hyperlinks (OSC 8), what is not a link, and paths on another computer. No browser opens: Tern notes the address.
+// hyperlinks (OSC 8), what is not a link, paths on another computer, and paths on a drive that is slow or no longer
+// answers (tests/fixtures/slow-disk.c, built with clang). No browser opens: Tern notes the address.
 // Build first: cargo build --features test-support   Usage: node tests/links.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -48,7 +49,11 @@ async function connect() {
   throw new Error('no control socket');
 }
 
-const child = spawn(bin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
+const slowDisk = path.join(work, 'slow-disk.dylib');
+const slowChecks = path.join(work, 'slow-checks');
+execFileSync('clang', ['-dynamiclib', '-o', slowDisk, path.join(root, 'tests/fixtures/slow-disk.c')]);
+
+const child = spawn(bin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1', DYLD_INSERT_LIBRARIES: slowDisk, SLOW_DISK_LOG: slowChecks }, stdio: 'ignore' });
 try {
   const { send, close } = await connect();
   const all = () => send({ cmd: 'state' });
@@ -81,7 +86,17 @@ try {
     const [x, y, w, h] = t.grid;
     return { x: x + (t.screen.split('\n')[row].indexOf(text) + 0.5) * w, y: y + (row + 0.5) * h };
   };
-  const link = async () => term(await state()).link;
+  const draw = () => send({ cmd: 'palette', op: 'focus' }); // macOS draws no window behind others
+  // The link underlined, once the disk has answered and the frame after that is drawn.
+  const link = async (ms = 10000) => {
+    const t0 = Date.now();
+    for (let answered = false; ; await sleep(10)) {
+      await draw();
+      const t = term(await state());
+      if ((answered && !t.lookingForLink) || Date.now() - t0 > ms) return t.link;
+      answered = !t.lookingForLink;
+    }
+  };
   const move = (at, mods = '') => send({ cmd: 'mouse', kind: 'move', ...at, mods });
   const hover = async (text) => {
     await move({ x: 900, y: 700 }, 'cmd'); // away first: a link is looked for again only on another cell
@@ -248,6 +263,45 @@ try {
   check(!term(await state()).screen.includes('ESC'), 'the program hears nothing of it');
   await type('q');
   await waitFor((w) => !term(w).screen.includes('READY'));
+
+  // A drive that is slow, or no longer answers: Tern stays usable while ⌘ is held over a path on it, and looks for one
+  // path at a time. Addresses don't wait for it.
+  for (const d of ['slow-drive', 'dead-drive']) {
+    fs.mkdirSync(path.join(work, d));
+    fs.writeFileSync(path.join(work, d, 'notes.txt'), 'notes\n');
+  }
+  const slow = path.join(work, 'slow-drive/notes.txt');
+  await print(`${slow}\nhttps://example.com/meanwhile\n${path.join(work, 'dead-drive/notes.txt')}`);
+  const checks = () => (fs.existsSync(slowChecks) ? fs.statSync(slowChecks).size : 0);
+  const [onSlow, onAddress, onDead] = [await spot('slow-drive'), await spot('example.com'), await spot('dead-drive')];
+  let longest = 0;
+  const timed = async (f) => {
+    const t0 = Date.now();
+    const r = await f();
+    longest = Math.max(longest, Date.now() - t0);
+    return r;
+  };
+  for (let i = 0; i < 8; i++) await timed(() => move({ x: onSlow.x + i * gw, y: onSlow.y }, 'cmd'));
+  await timed(draw);
+  check(longest < 1000 && checks() === 1, `⌘ held along a path on a slow drive doesn't hold Tern up, and asks for it once (${longest} ms, ${checks()} checks)`);
+  if (longest >= 1000) throw new Error('Tern waits for the drive: the rest would take minutes');
+  await timed(() => move(onAddress, 'cmd'));
+  s = await timed(state);
+  check(term(s).lookingForLink && term(s).link === 'https://example.com/meanwhile' && longest < 1000, `an address is underlined meanwhile (${term(s).link}, ${longest} ms)`);
+  await move(onSlow, 'cmd');
+  check((await link()) === slow, `the path is underlined once the drive has answered (${await link()})`);
+  await timed(() => send({ cmd: 'mouse', kind: 'click', ...onDead, mods: 'cmd' }));
+  await timed(() => move(onDead, 'cmd'));
+  await timed(draw);
+  check(longest < 1000, `nor does ⌘-click on a drive that no longer answers (${longest} ms)`);
+  s = await waitFor((w) => w.notice?.text.includes("isn't answering"), 15000);
+  check(s.notice?.text === "The disk isn't answering, so Tern can't open this.", `which says so after a while (${JSON.stringify(s.notice)})`);
+  const tabs = s.tabs.length;
+  await print('README.md');
+  await click('README.md');
+  s = await waitFor((w) => w.tabs.length > tabs);
+  check(s.tabs.includes('README.md'), `and a click on a file that is there still opens it (${s.tabs})`);
+  await hold('');
 
   // The browser is a setting.
   fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ openLinksIn: 'system' }));

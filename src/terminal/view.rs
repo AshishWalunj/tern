@@ -20,7 +20,7 @@ use gpui_kit::*;
 
 use super::complete::{self, Entry, Word};
 use super::keys::{self, Mods};
-use super::links::{LogicalLine, Span, Target};
+use super::links::{Link, LogicalLine, Question, Span, Target};
 use super::mouse::{self, Wheel};
 use super::status::Status;
 use super::{GridSize, Session};
@@ -36,6 +36,8 @@ const PAD_Y: f32 = 10.;
 const SUGGEST_ROWS: usize = 8;
 /// How often a selection dragged past the top or bottom scrolls further.
 const AUTOSCROLL_EVERY: Duration = Duration::from_millis(50);
+/// How long a ⌘-click waits for the disk: longer than one that was asleep takes to start.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 pub enum TerminalEvent {
     /// Folder, branch or running program changed.
@@ -91,6 +93,8 @@ struct Layout {
 struct Hover {
     point: GridPoint,
     link: Option<Span>,
+    /// The disk's last answer, so that it isn't asked again for each frame drawn.
+    answered: Option<(Question, Option<Link>)>,
 }
 
 pub struct TerminalView {
@@ -128,6 +132,8 @@ pub struct TerminalView {
     report_cell: Option<(usize, usize)>,
     /// Set only while ⌘ is held with the pointer over the terminal.
     hover: Option<Hover>,
+    /// The disk is being asked about the link under the pointer.
+    looking: bool,
     scroll_px: f32,
     error: Option<String>,
     exited: bool,
@@ -177,6 +183,7 @@ impl TerminalView {
             reported: None,
             report_cell: None,
             hover: None,
+            looking: false,
             scroll_px: 0.,
             error: None,
             exited: false,
@@ -250,6 +257,11 @@ impl TerminalView {
     /// The selected text, if any (for tests).
     pub fn selection_text(&self) -> Option<String> {
         self.session.as_ref().and_then(|s| s.term.lock().selection_to_string())
+    }
+
+    /// Whether the disk is still being asked about the link under the pointer (for tests).
+    pub fn is_looking(&self) -> bool {
+        self.looking
     }
 
     /// The text of the link underlined under the pointer (for tests).
@@ -1006,26 +1018,14 @@ impl TerminalView {
 
     // ---------- links ----------
 
-    /// The link at `point` and the cells it covers.
-    fn link_at(&self, point: GridPoint) -> Option<(Target, Span)> {
+    /// What decides which link is at `point`.
+    fn question(&self, point: GridPoint) -> Option<Question> {
         let s = self.session.as_ref()?;
-        // Read with the terminal locked and followed with it free: looking for a path can wait on the disk.
         let line = LogicalLine::read(&s.term.lock(), point);
-        let (home, root) = (paths::home(), self.root());
         // Agents often print paths from the repository's top folder, whatever folder the shell is in.
-        let from = [&self.info.cwd, &root];
-        line.link(&|name| {
-            let tried = if self.is_remote() {
-                0
-            } else if name.starts_with(['/', '~']) || root == self.info.cwd {
-                1
-            } else {
-                2
-            };
-            let mut paths = from[..tried].iter().map(|base| paths::resolve(base, name, &home));
-            // Nothing but a file or a folder: reading a device or a pipe might never end.
-            paths.find(|p| p.metadata().is_ok_and(|m| m.is_file() || m.is_dir()))
-        })
+        let mut from = if self.is_remote() { vec![] } else { vec![self.info.cwd.clone(), self.root()] };
+        from.dedup();
+        Some(Question::new(line, from))
     }
 
     /// A program that shows another computer's terminal is running, so the paths on screen are that computer's.
@@ -1035,19 +1035,34 @@ impl TerminalView {
 
     /// ⌘-click: open the file (at its line), folder or address under the pointer.
     fn open_at(&mut self, point: GridPoint, cx: &mut Context<Self>) {
-        match self.link_at(point).map(|(target, _)| target) {
+        let Some(question) = self.question(point) else { return };
+        if let Some(link) = question.answer_at_once() {
+            return self.follow(link.map(|l| l.target), false, cx);
+        }
+        let answer = cx.background_spawn(async move {
+            let target = question.ask_disk().map(|l| l.target);
+            let folder = matches!(&target, Some(Target::Path { path, .. }) if path.is_dir());
+            (target, folder)
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = answer.with_timeout(PATIENCE, cx.background_executor()).await;
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok((target, folder)) => this.follow(target, folder, cx),
+                Err(_) => cx.emit(TerminalEvent::Notice("The disk isn't answering, so Tern can't open this.".into())),
+            });
+        })
+        .detach();
+    }
+
+    fn follow(&mut self, target: Option<Target>, folder: bool, cx: &mut Context<Self>) {
+        match target {
             Some(Target::Url(url)) => browser::open(url, cx),
-            Some(Target::Path { path, .. }) if path.is_dir() => cx.emit(TerminalEvent::OpenFolder(path)),
+            Some(Target::Path { path, .. }) if folder => cx.emit(TerminalEvent::OpenFolder(path)),
             Some(Target::Path { path, line, column }) => cx.emit(TerminalEvent::OpenFile { path, line, column }),
             Some(Target::Missing(path)) if self.is_remote() => cx.emit(TerminalEvent::Notice(format!("{path} is on another computer, so Tern can't open it."))),
             Some(Target::Missing(path)) => cx.emit(TerminalEvent::Notice(format!("Can't find {path}."))),
             None => {}
         }
-    }
-
-    /// The cells of the link to underline at `point`.
-    fn followable(&self, point: GridPoint) -> Option<Span> {
-        self.link_at(point).filter(|(target, _)| !matches!(target, Target::Missing(_))).map(|(_, span)| span)
     }
 
     /// Follows the pointer while ⌘ is held, to underline the link it is on. Called for every move in the
@@ -1059,26 +1074,65 @@ impl TerminalView {
         if point == self.hover.as_ref().map(|h| h.point) {
             return;
         }
-        let before = self.hover.take().and_then(|h| h.link);
-        self.hover = point.map(|point| Hover { point, link: self.followable(point) });
+        let before = self.hover.as_ref().and_then(|h| h.link.clone());
+        self.look(point, cx);
         if before.as_ref() != self.hover.as_ref().and_then(|h| h.link.as_ref()) {
             cx.notify();
         }
     }
 
+    /// Looks for the link to underline at `point`. A path is looked for in the background, since the disk may
+    /// take long to answer, and one at a time, or a pointer moved along a path on a drive that stopped
+    /// answering would leave a thread waiting for each cell.
+    fn look(&mut self, point: Option<GridPoint>, cx: &mut Context<Self>) {
+        let answered = self.hover.take().and_then(|h| h.answered);
+        let Some((point, question)) = point.and_then(|point| Some((point, self.question(point)?))) else { return };
+        let known = match &answered {
+            Some((asked, link)) if question.is(asked) => Some(link.clone()),
+            _ => question.answer_at_once(),
+        };
+        let link = match (&known, &answered) {
+            (Some(link), _) => link.as_ref(),
+            // Along the same link, its underline stays meanwhile.
+            (None, Some((asked, Some(link)))) if question.still_on(link, asked) => Some(link),
+            _ => None,
+        };
+        let link = link.filter(|link| !matches!(link.target, Target::Missing(_))).and_then(|link| question.span(link));
+        self.hover = Some(Hover { point, link, answered });
+        if known.is_some() || self.looking {
+            return;
+        }
+        self.looking = true;
+        let answer = cx.background_spawn(async move {
+            let link = question.ask_disk();
+            (question, link)
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.looking = false;
+                if let Some(hover) = &mut this.hover {
+                    hover.answered = Some(answer);
+                    // The frame underlines it, or asks again if the pointer or the text has moved on.
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Lines to draw under the link the pointer is on. A frame drawn while ⌘ is held may be there for new
     /// output, a scroll or another size, so the link is looked up again rather than drawn where it was.
-    fn link_underline(&mut self, bounds: &Bounds<Pixels>, window: &Window) -> Vec<Bounds<Pixels>> {
-        let (Some(_), Some(l), Some(s)) = (self.hover.take(), self.layout.get(), &self.session) else { return vec![] };
-        if !bounds.contains(&window.mouse_position()) {
-            return vec![]; // a file opened beside the terminal and took the place under the pointer
-        }
+    fn link_underline(&mut self, bounds: &Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Vec<Bounds<Pixels>> {
+        // Not over the terminal any more when a file opened beside it and took the place under the pointer.
+        let over = self.hover.is_some() && bounds.contains(&window.mouse_position());
+        let here = if over { self.grid_point(window.mouse_position()).map(|(here, _)| here) } else { None };
+        self.look(here, cx);
+        let (Some(span), Some(l), Some(s)) = (self.hover.as_ref().and_then(|h| h.link.as_ref()), self.layout.get(), &self.session) else { return vec![] };
         let (offset, rows) = {
             let term = s.term.lock();
             (term.grid().display_offset() as i32, term.screen_lines() as i32)
         };
-        self.hover = self.grid_point(window.mouse_position()).map(|(point, _)| Hover { point, link: self.followable(point) });
-        let Some(span) = self.hover.as_ref().and_then(|h| h.link.as_ref()) else { return vec![] };
         let shown = span.rows().map(|(line, cols)| (line + offset, cols)).filter(|(row, _)| (0..rows).contains(row));
         shown
             .map(|(row, cols)| {
@@ -1355,7 +1409,7 @@ impl Render for TerminalView {
                         });
                     };
                     let mut frame = build_frame(&term, bounds, family, px(font_size), focused, &layout, &mut resize, window);
-                    frame.link = weak.update(cx, |this, _| this.link_underline(&frame.hitbox.bounds, window)).unwrap_or_default();
+                    frame.link = weak.update(cx, |this, cx| this.link_underline(&frame.hitbox.bounds, window, cx)).unwrap_or_default();
                     frame
                 },
                 move |_, frame, window, cx| {

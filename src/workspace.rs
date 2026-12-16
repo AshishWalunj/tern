@@ -1983,7 +1983,7 @@ impl WorkspaceView {
                 serde_json::json!({
                     "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
-                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(),
+                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(),
                     "suggestions": suggestions, "suggested": suggested,
                 })
             })

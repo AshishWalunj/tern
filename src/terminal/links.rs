@@ -2,13 +2,16 @@
 //! folder, with its line and column. `link_at` needs only the text and a way to ask which paths exist, so
 //! anything that shows an agent's output can use it; `LogicalLine` reads that text from a terminal.
 
+use std::cell::Cell;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
+
+use crate::paths;
 
 /// How many cells of a wrapped line are read on each side of the pointer: more than any address in use.
 const REACH: usize = 8192;
@@ -57,7 +60,7 @@ pub enum Target {
     Missing(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub target: Target,
     /// The characters it covers.
@@ -416,12 +419,73 @@ impl LogicalLine {
         LogicalLine { text, cells, at, hyperlink, top: top.0, cols }
     }
 
-    /// The link under the pointer, and the cells to mark as it.
-    pub fn link(&self, find: Find) -> Option<(Target, Span)> {
+    /// The link under the pointer.
+    fn link(&self, find: Find) -> Option<Link> {
         let given = self.hyperlink.as_ref().and_then(|(uri, range)| Some(Link { target: address(uri, find)?, range: range.clone() }));
-        let link = given.or_else(|| link_at(&self.text, self.at, find))?;
+        given.or_else(|| link_at(&self.text, self.at, find))
+    }
+
+    /// The cells to mark as `link`.
+    fn span(&self, link: &Link) -> Option<Span> {
         let cells = *self.cells.get(link.range.start)?..*self.cells.get(link.range.end)?;
-        Some((link.target, Span { top: self.top, cols: self.cols, cells }))
+        Some(Span { top: self.top, cols: self.cols, cells })
+    }
+}
+
+/// Which link is under the pointer: all that decides it, to ask the disk about away from the main thread.
+pub struct Question {
+    line: LogicalLine,
+    /// The folders a path may start from, in the order they are tried. None when the paths on screen are
+    /// another computer's: then nothing is looked for.
+    from: Vec<PathBuf>,
+}
+
+impl Question {
+    pub fn new(line: LogicalLine, from: Vec<PathBuf>) -> Question {
+        Question { line, from }
+    }
+
+    /// The answer, when it doesn't depend on which files there are; None when it does.
+    pub fn answer_at_once(&self) -> Option<Option<Link>> {
+        let asked = Cell::new(false);
+        let link = self.answer(&|_| {
+            asked.set(true);
+            false
+        });
+        (!asked.get()).then_some(link)
+    }
+
+    /// The answer. It waits for the disk, perhaps for minutes: a network drive may have stopped answering.
+    pub fn ask_disk(&self) -> Option<Link> {
+        // Nothing but a file or a folder: reading a device or a pipe might never end.
+        self.answer(&|path| path.metadata().is_ok_and(|m| m.is_file() || m.is_dir()))
+    }
+
+    fn answer(&self, exists: &dyn Fn(&Path) -> bool) -> Option<Link> {
+        let home = paths::home();
+        self.line.link(&|name| {
+            let bases = if name.starts_with(['/', '~']) { 1 } else { self.from.len() };
+            self.from.iter().take(bases).map(|base| paths::resolve(base, name, &home)).find(|path| exists(path))
+        })
+    }
+
+    /// Whether it has the same answer as `other`, wherever on screen the text is now.
+    pub fn is(&self, other: &Question) -> bool {
+        self.line.at == other.line.at && self.line.hyperlink == other.line.hyperlink && self.same_text(other)
+    }
+
+    /// Whether the pointer is still on `link`, the answer to `before`, after a move along the same text.
+    pub fn still_on(&self, link: &Link, before: &Question) -> bool {
+        link.range.contains(&self.line.at) && self.same_text(before)
+    }
+
+    fn same_text(&self, other: &Question) -> bool {
+        self.line.text == other.line.text && self.from == other.from
+    }
+
+    /// The cells to mark as `link`.
+    pub fn span(&self, link: &Link) -> Option<Span> {
+        self.line.span(link)
     }
 }
 
@@ -673,8 +737,10 @@ mod tests {
     type Rows = Vec<(i32, Range<usize>)>;
 
     fn under(term: &Term<VoidListener>, line: i32, col: usize) -> Option<(Target, Rows)> {
-        let (target, span) = LogicalLine::read(term, Point::new(Line(line), Column(col))).link(&find)?;
-        Some((target, span.rows().collect()))
+        let line = LogicalLine::read(term, Point::new(Line(line), Column(col)));
+        let link = line.link(&find)?;
+        let rows = line.span(&link)?.rows().collect();
+        Some((link.target, rows))
     }
 
     fn to_url(to: &str) -> Target {
@@ -729,6 +795,51 @@ mod tests {
         let t = term(40, "\x1b]8;;https://a.b\x1b\\one\x1b]8;;https://c.d\x1b\\two\x1b]8;;\x1b\\");
         assert_eq!(super::tests::under(&t, 0, 1), Some((to_url("https://a.b"), vec![(0, 0..3)])));
         assert_eq!(super::tests::under(&t, 0, 3), Some((to_url("https://c.d"), vec![(0, 3..6)])));
+    }
+
+    fn question(text: &str, col: usize, from: &[&Path]) -> Question {
+        let line = LogicalLine::read(&term(40, text), Point::new(Line(0), Column(col)));
+        Question::new(line, from.iter().map(|p| p.to_path_buf()).collect())
+    }
+
+    #[test]
+    fn only_what_may_be_a_path_needs_the_disk() {
+        let here = [Path::new("/nowhere")];
+        assert_eq!(question("see https://a.b/c now", 8, &here).answer_at_once().flatten().map(|l| l.target), Some(to_url("https://a.b/c")));
+        assert_eq!(question("plain words", 2, &here).answer_at_once(), Some(None));
+        assert_eq!(question("src/app.ts", 2, &here).answer_at_once(), None);
+        // Another computer's paths are not looked for here.
+        assert_eq!(question("src/app.ts", 2, &[]).answer_at_once().flatten().map(|l| l.target), Some(Target::Missing("src/app.ts".into())));
+    }
+
+    #[test]
+    fn a_path_is_looked_for_in_each_folder_in_turn() {
+        let dir = std::env::temp_dir().join(format!("tern-links-{}-{}", std::process::id(), crate::store::new_id()));
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        for file in [first.join("a.rs"), second.join("a.rs"), second.join("b.rs")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let answer = |name: &str| question(name, 0, &[&first, &second]).ask_disk().map(|l| l.target);
+        let path = |path| Some(Target::Path { path, line: None, column: None });
+        assert_eq!(answer("a.rs"), path(first.join("a.rs")));
+        assert_eq!(answer("b.rs"), path(second.join("b.rs")));
+        assert_eq!(answer("c.rs"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_answer_is_for_one_place_in_one_text() {
+        let here = [Path::new("/nowhere")];
+        let first = question("src/app.ts ok", 2, &here);
+        let link = Link { target: Target::Missing("src/app.ts".into()), range: 0..10 };
+        assert!(first.is(&question("src/app.ts ok", 2, &here)));
+        assert!(!first.is(&question("src/app.ts ok", 3, &here)));
+        assert!(!first.is(&question("src/app.ts no", 2, &here)));
+        assert!(!first.is(&question("src/app.ts ok", 2, &[])));
+        assert!(question("src/app.ts ok", 9, &here).still_on(&link, &first));
+        assert!(!question("src/app.ts ok", 11, &here).still_on(&link, &first));
+        assert!(!question("src/app.rs ok", 9, &here).still_on(&link, &first));
     }
 
     #[test]
