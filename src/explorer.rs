@@ -106,6 +106,8 @@ pub struct Explorer {
     selected: Option<Selected>,
     /// Those two buttons' tooltips, which name the folder when it is not the project's.
     new_tips: [SharedString; 2],
+    /// The file or folder to scroll to once the folders it is in have been read.
+    revealing: Option<PathBuf>,
     /// A row took the click under way, so the list around it does not clear the selection.
     row_clicked: bool,
     scroll: UniformListScrollHandle,
@@ -214,6 +216,7 @@ impl Explorer {
             active_file: None,
             selected: None,
             new_tips: ["New file".into(), "New folder".into()],
+            revealing: None,
             row_clicked: false,
             scroll: UniformListScrollHandle::new(),
             loading: false,
@@ -338,6 +341,26 @@ impl Explorer {
         self.start_create(dir, is_dir, window, cx);
     }
 
+    /// Show `path` in the tree: unfold the folders it is in (and a folder itself), select it and
+    /// scroll to it. False when it is in none of the folders shown, so there is no row for it.
+    pub fn reveal(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(root) = self.root_of(path).cloned() else { return false };
+        let is_dir = path.is_dir();
+        self.closed_roots.remove(&root);
+        let inside = if is_dir { Some(path) } else { path.parent() };
+        for dir in inside.into_iter().flat_map(Path::ancestors).take_while(|d| *d != root && d.starts_with(&root)) {
+            self.expanded.insert(dir.to_path_buf());
+        }
+        self.select(Some(Selected { path: path.to_path_buf(), is_dir }));
+        self.revealing = Some(path.to_path_buf());
+        // Search results are shown in the tree's place.
+        if !self.query.is_empty() {
+            self.set_search_text("", window, cx);
+        }
+        self.refresh_tree(cx);
+        true
+    }
+
     /// Re-read the root and every open folder in the background, keeping what is open. A search
     /// in progress runs again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -374,11 +397,19 @@ impl Explorer {
             let results = task.await;
             let _ = this.update(cx, |this, cx| {
                 if replace {
-                    this.cache.clear();
+                    // A folder opened since this started is not among the results: it keeps its rows.
+                    let expanded = &this.expanded;
+                    this.cache.retain(|dir, _| expanded.contains(dir));
                 }
                 this.cache.extend(results);
                 this.loading = false;
                 this.rebuild();
+                // Once its folder has been read it was scrolled to, or is not listed. (A folder shown
+                // at the top is in none that is read.)
+                let read = |p: &PathBuf| this.roots.contains(p) || p.parent().is_some_and(|d| this.cache.contains_key(d));
+                if this.revealing.as_ref().is_some_and(read) {
+                    this.revealing = None;
+                }
                 cx.notify();
             });
         })
@@ -399,6 +430,16 @@ impl Explorer {
             self.walk(root, 0, &mut rows);
         }
         self.rows = rows;
+        let revealed = self.revealing.as_ref().and_then(|path| {
+            self.rows.iter().position(|r| match r {
+                Row::Root { path: p, .. } => p == path,
+                Row::Item { entry, .. } => entry.path == *path,
+                _ => false,
+            })
+        });
+        if let Some(ix) = revealed {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
         if let Some(ix) = self.rows.iter().position(|r| matches!(r, Row::Create { .. })) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
         }
@@ -984,8 +1025,8 @@ impl Render for Explorer {
     }
 }
 
-/// Puts a file's or folder's full path on the clipboard, as the item's "Copy path" does.
-fn copy_path(path: &Path, cx: &mut App) {
+/// Puts a path on the clipboard, as an item's "Copy path" does with its full path.
+pub fn copy_path(path: &Path, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
 }
 

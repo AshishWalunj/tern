@@ -47,6 +47,12 @@ pub fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
+/// `path` as seen from the one of `folders` it is in (the innermost, if one holds another). None when
+/// it is in none of them.
+pub fn relative<'a>(path: &'a Path, folders: &[PathBuf]) -> Option<&'a Path> {
+    folders.iter().filter_map(|f| path.strip_prefix(f).ok()).min_by_key(|rest| rest.components().count())
+}
+
 /// Resolve `target` against `base`, handling `~`, `.` and `..`, without touching the disk.
 pub fn resolve(base: &Path, target: &str, home: &Path) -> PathBuf {
     let joined = if target == "~" {
@@ -243,6 +249,16 @@ mod tests {
         assert_eq!(abbreviate(Path::new("/Users/me/code"), &h, 2), "~/code");
         assert_eq!(abbreviate(Path::new("/Users/me/.config/nvim/lua"), &h, 2), "~/.c/nvim/lua");
         assert_eq!(abbreviate(Path::new("/usr/local/lib/node"), &h, 2), "/u/l/lib/node");
+    }
+
+    #[test]
+    fn relative_to_the_innermost_folder() {
+        let folders = [PathBuf::from("/code/shop"), PathBuf::from("/code/shop/web"), PathBuf::from("/code/blog")];
+        assert_eq!(relative(Path::new("/code/shop/api/main.rs"), &folders), Some(Path::new("api/main.rs")));
+        assert_eq!(relative(Path::new("/code/shop/web/src/app.ts"), &folders), Some(Path::new("src/app.ts")));
+        assert_eq!(relative(Path::new("/code/shop/website.md"), &folders), Some(Path::new("website.md")), "a longer name is not inside");
+        assert_eq!(relative(Path::new("/code/notes.md"), &folders), None);
+        assert_eq!(relative(Path::new("/code/shop/api/main.rs"), &[]), None);
     }
 
     #[test]

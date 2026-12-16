@@ -215,6 +215,28 @@ try {
   s = await waitFor((w) => w.tabs.includes('second.txt'), 4000);
   check(s.tabs.includes('second.txt') && s.activeText === 'another one\n' && !screen(s).includes('second.txt'), `a file dropped on the editor opens there (${s.tabs})`);
 
+  // Reveal a file several folders deep, with the panel closed and a search in it: the panel opens on the tree, the
+  // folders it is in unfold and it is selected. A folder unfolds too; a path outside the project has no row to show.
+  fs.mkdirSync(path.join(proj, 'deep/er/most'), { recursive: true });
+  write('deep/er/most/found.ts', 'export {};\n');
+  await send({ cmd: 'explorer', op: 'search', text: 'greeting' });
+  await waitFor((w) => w.files[0]?.startsWith('# '));
+  await send({ cmd: 'action', name: 'toggle_files' });
+  await waitFor((w) => w.panel === null);
+  let shown = await send({ cmd: 'explorer', op: 'reveal', path: path.join(proj, 'deep/er/most/found.ts') });
+  s = await waitFor((w) => w.files.includes('      found.ts'));
+  check(
+    shown.ok && s.panel === 'files' && s.files.includes('      found.ts') && s.selected === path.join(proj, 'deep/er/most/found.ts'),
+    `revealing a file opens the panel on it, its folders unfolded (${s.panel}, ${s.selected}, ${s.files})`,
+  );
+  await shot('files-6-reveal.png');
+  shown = await send({ cmd: 'explorer', op: 'reveal', path: path.join(proj, 'notes') });
+  s = await waitFor((w) => w.selected === path.join(proj, 'notes') && w.files.includes('  todo.md'));
+  check(shown.ok && s.files.includes('  todo.md') && s.createIn === path.join(proj, 'notes'), `revealing a folder selects and unfolds it (${s.selected})`);
+  shown = await send({ cmd: 'explorer', op: 'reveal', path: path.join(work, 'second.txt') });
+  s = await state();
+  check(!shown.ok && s.selected === path.join(proj, 'notes'), 'a file outside the project is not revealed, and the selection stays');
+
   await send({ cmd: 'quit' });
   close();
 } catch (e) {

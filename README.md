@@ -127,6 +127,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Editor
 
 - Syntax highlighting for common languages, search, and save (⌘S).
+- **Right-click a file's tab** to show the file in Finder or in Files, copy its path (full, or relative to the project)
+  or close it. Drag the tab onto a terminal to type its path.
 - **A new text file** to paste into and read (**Text** in the title bar, ⌥⌘N, or **File → New text file**). It is
   untitled until you save it: ⌘S asks where, and closing it with text in it asks whether to save it first.
 - Files changed on disk by another program (an agent, a formatter, a build) reload by themselves. If you have unsaved

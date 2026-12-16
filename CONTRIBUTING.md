@@ -115,6 +115,7 @@ node tests/tabs.mjs                          # the terminal menu, colours and gr
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
 node tests/dock.mjs                          # files and folders dropped on the Dock icon, and what lights up while files are dragged over the window
+node tests/filetabs.mjs                      # an open file's tab: dragging it onto a terminal, its right-click menu (uses your clipboard)
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
