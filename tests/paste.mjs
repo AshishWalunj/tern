@@ -1,6 +1,8 @@
-// Checks ⌘V in a terminal through the control socket (TERN_TEST=1): text on the clipboard is pasted; an image
-// (a screenshot) reaches a running program as Ctrl+V, the key Claude Code and Codex take an image from the
-// clipboard on; and at the shell's prompt an image sends nothing. Your clipboard's text is put back afterwards.
+// Checks ⌘V and drops in a terminal through the control socket (TERN_TEST=1): text on the clipboard is pasted; an
+// image (a screenshot) reaches a running program as Ctrl+V, the key Claude Code and Codex take an image from the
+// clipboard on, also when a zsh script runs the program; at the shell's prompt an image sends nothing; a file
+// copied in Finder pastes its path; and a file dropped right after typing is typed. Your clipboard's text is put
+// back afterwards.
 // The shell is zsh without your own config (ZDOTDIR is a throwaway folder).
 // Build first: cargo build --features test-support   Usage: node tests/paste.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
@@ -28,6 +30,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const savedClipboard = execFileSync('pbpaste', { encoding: 'utf8' });
 const copyText = (text) => execFileSync('pbcopy', { input: text });
 const copyImage = (png) => execFileSync('osascript', ['-e', `set the clipboard to (read (POSIX file "${png}") as «class PNGf»)`]);
+// As Finder copies a file: the file itself, with its name beside it as text.
+const copyFile = (file) => execFileSync('osascript', ['-l', 'JavaScript', '-e', `
+  ObjC.import('AppKit');
+  const pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents;
+  const item = $.NSPasteboardItem.alloc.init;
+  item.setStringForType($.NSURL.fileURLWithPath(${JSON.stringify(file)}).absoluteString, 'public.file-url');
+  item.setStringForType(${JSON.stringify(path.basename(file))}, 'public.utf8-plain-text');
+  pb.writeObjects($([item]));`]);
 
 async function connect() {
   for (let i = 0; i < 100; i++) {
@@ -92,6 +103,39 @@ try {
   t = await waitFor((t) => /got:\w+/.test(t.screen));
   const got = t.screen.match(/got:(\w+)/)?.[1];
   check(got === '16', `⌘V with an image sends Ctrl+V to a running program (got ${got})`);
+
+  // The same when a zsh script runs the program, as wrappers around agents do: the script, named zsh like the shell
+  // at its prompt, is then what is in the foreground.
+  await waitFor((t) => !t.process || t.process === 'zsh');
+  fs.writeFileSync(path.join(work, 'agent'), "#!/bin/zsh\nstty raw -echo\nhead -c 1 | od -An -tx1 | tr -d ' ' | sed s/^/wrapped:/\nstty sane\n", { mode: 0o755 });
+  await send({ cmd: 'type', text: './agent; echo agent-done\r' });
+  await sleep(1000);
+  await pasteKey();
+  t = await waitFor((t) => /wrapped:\w+/.test(t.screen));
+  const wrapped = t.screen.match(/wrapped:(\w+)/)?.[1];
+  check(wrapped === '16', `and to one a zsh script runs (got ${wrapped})`);
+  if (!wrapped) await send({ cmd: 'type', text: 'x' }); // lets the script end
+  await waitFor((t) => /^agent-done$/m.test(t.screen));
+
+  // A picture copied in Finder pastes its path, escaped as a drop is: its name alone leads nowhere.
+  const shot = path.join(work, 'Screen Shot (1).png');
+  fs.copyFileSync(path.join(root, 'assets/icon.png'), shot);
+  const typed = `${work}/Screen\\ Shot\\ \\(1\\).png`;
+  const flat = (t) => t.screen.replace(/\n/g, '');
+  copyFile(shot);
+  await pasteKey();
+  t = await waitFor((t) => flat(t).includes('(1\\).png') || flat(t).includes('(1).png'));
+  check(flat(t).includes(typed), `a file copied in Finder pastes its path (${JSON.stringify(line(t))})`);
+  await send({ cmd: 'type', text: '\x15' });
+  await waitFor((t) => !flat(t).includes('Screen'));
+
+  // Dropped right after typing, with the pointer not over Tern in between, as a screenshot is.
+  await send({ cmd: 'key', key: 'l', char: 'l' });
+  await send({ cmd: 'key', key: 's', char: 's' });
+  await send({ cmd: 'key', key: 'space', char: ' ' });
+  await send({ cmd: 'mouse', kind: 'file_drop', x: 600, y: 400, paths: [shot] });
+  t = await waitFor((t) => flat(t).includes(typed), 3000);
+  check(flat(t).includes(`ls ${typed}`), `a file dropped right after typing is typed (${JSON.stringify(line(t))})`);
 
   await send({ cmd: 'quit' });
   close();

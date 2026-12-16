@@ -3524,6 +3524,7 @@ impl Render for WorkspaceView {
             // opens in the editor and takes it, with ⌘ still down.
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| this.hover_links(e.modifiers.platform, window, cx)))
             .on_mouse_move(cx.listener(Self::drag_move))
+            .on_drag_move(|e: &DragMoveEvent<ExternalPaths>, window, cx| ui::notice_pointer(&e.event, window, cx))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

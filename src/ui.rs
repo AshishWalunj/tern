@@ -25,6 +25,19 @@ pub fn drop_light(cx: &App) -> Option<Div> {
     })
 }
 
+/// Files from another app are over the window. After a key press GPUI takes nothing to be under the pointer until
+/// the mouse moves, and it doesn't count these files as the mouse: typing and then dragging a screenshot in dropped
+/// it on nothing, until the pointer had been over Tern once. This sends the move it waits for.
+pub fn notice_pointer(e: &MouseMoveEvent, window: &mut Window, cx: &mut App) {
+    if window.last_input_was_keyboard() {
+        let e = e.clone();
+        // Deferred: the window is still handling the event this came with.
+        window.defer(cx, move |window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(e), cx);
+        });
+    }
+}
+
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)

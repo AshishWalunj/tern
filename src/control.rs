@@ -247,7 +247,10 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     };
     // `held`: the left button is still down from a "drag" with `hold`, as when the wheel turns mid-drag.
     let held = (req["held"] == true).then_some(MouseButton::Left);
-    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: held, modifiers }), cx);
+    // A drag from another app reaches Tern with no mouse move before it: the button is down over there.
+    if req["kind"] != "file_drop" {
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: held, modifiers }), cx);
+    }
     if req["kind"] == "drag" {
         // Press at x, y, move in steps with the button held, release at to_x, to_y.
         let to = point(px(req["to_x"].as_f64().unwrap_or(0.) as f32), px(req["to_y"].as_f64().unwrap_or(0.) as f32));
@@ -274,7 +277,10 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
         if req["hold"] != true {
-            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+            // Deferred, so it is an event of its own, as each of these is from macOS.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+            });
         }
         return json!({"ok": true});
     }

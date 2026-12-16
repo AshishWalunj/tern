@@ -154,9 +154,16 @@ impl Session {
 
     /// The program running in the foreground, or None when the shell is at its prompt.
     pub fn foreground(&self) -> Option<String> {
-        let name = crate::procinfo::foreground_name(self.controller.as_raw_fd())?;
+        let name = crate::procinfo::process_name(crate::procinfo::foreground_group(self.controller.as_raw_fd())?)?;
         let name = name.trim_start_matches('-').to_string();
         (name != self.shell_name && name != "login").then_some(name)
+    }
+
+    /// Whether what is typed reaches a program rather than a shell's prompt. Unlike `foreground`, this sees a
+    /// program run by a script in the shell's own language, whose group is named after the shell.
+    pub fn runs_program(&self) -> bool {
+        let other = |group| group != self.shell_pid && crate::procinfo::group_names(group).iter().any(|n| n.trim_start_matches('-') != self.shell_name);
+        self.foreground().is_some() || crate::procinfo::foreground_group(self.controller.as_raw_fd()).is_some_and(other)
     }
 }
 
