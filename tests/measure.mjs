@@ -28,7 +28,10 @@ fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openW
   terminals: [{ id: 't1', cwd: repo }, { id: 't2', cwd: path.join(repo, 'src') }, { id: 't3', cwd: work }] }] }));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const child = spawn(bin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
+// macOS sets what is in the app's Info.plist (scripts/bundle.sh) when it opens Tern.app; this starts the program itself.
+const plist = fs.readFileSync(path.join(root, 'scripts/bundle.sh'), 'utf8').match(/<key>LSEnvironment<\/key><dict>(.*)<\/dict>/)?.[1] ?? '';
+const appEnv = Object.fromEntries([...plist.matchAll(/<key>(.*?)<\/key><string>(.*?)<\/string>/g)].map((m) => [m[1], m[2]]));
+const child = spawn(bin, [], { env: { ...process.env, ...appEnv, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
 const pid = child.pid;
 const footprint = () => {
   const out = execFileSync('footprint', ['-p', String(pid)], { encoding: 'utf8' });

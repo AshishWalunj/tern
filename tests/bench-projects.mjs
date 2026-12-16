@@ -107,7 +107,10 @@ fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: 
 // ---------- measuring ----------
 
 const t0 = Date.now();
-const child = spawn(bin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
+// macOS sets what is in the app's Info.plist (scripts/bundle.sh) when it opens Tern.app; this starts the program itself.
+const plist = fs.readFileSync(path.join(root, 'scripts/bundle.sh'), 'utf8').match(/<key>LSEnvironment<\/key><dict>(.*)<\/dict>/)?.[1] ?? '';
+const appEnv = Object.fromEntries([...plist.matchAll(/<key>(.*?)<\/key><string>(.*?)<\/string>/g)].map((m) => [m[1], m[2]]));
+const child = spawn(bin, [], { env: { ...process.env, ...appEnv, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
 let exited = null;
 child.on('exit', (code, signal) => { exited = signal ?? code; });
 const pid = child.pid;

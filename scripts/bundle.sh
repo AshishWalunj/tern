@@ -59,6 +59,8 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # folders, and public.data (any file) is a wildcard that never makes a default. Alternate alone isn't enough: an app
 # that is the only one to claim a type becomes its default, so claim no narrower type. public.text is what puts Tern
 # in Finder's Open With for text files.
+# MallocLargeCache=0: macOS otherwise keeps the memory Tern frees, and after a few pictures and big files were closed,
+# half of what Tern held was that. It is read before a program starts, so Tern can't set it itself.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -77,6 +79,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

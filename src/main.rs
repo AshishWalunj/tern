@@ -80,6 +80,9 @@ impl AssetSource for Assets {
 }
 
 fn main() {
+    // The app's Info.plist (scripts/bundle.sh) sets this for Tern alone; programs in its terminals would get it too.
+    // SAFETY: nothing else runs yet that could be reading the environment.
+    unsafe { std::env::remove_var("MallocLargeCache") };
     // Started by Tern itself, to read a Markdown file apart from it.
     if std::env::args_os().nth(1).is_some_and(|arg| arg == markdown::READ) {
         return markdown::read_here();

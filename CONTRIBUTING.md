@@ -120,6 +120,7 @@ node tests/files.mjs                         # file search, new files and folder
 node tests/dock.mjs                          # files and folders dropped on the Dock icon, and what lights up while files are dragged over the window
 node tests/preview-tabs.mjs                  # the preview tab: clicks, double-clicks, typing, search results, each project's own, a restart
 node tests/filetabs.mjs                      # an open file's tab: dragging it onto a terminal, its right-click menu (uses your clipboard)
+node tests/memory.mjs                        # the memory of pictures and big files comes back once they are closed
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
