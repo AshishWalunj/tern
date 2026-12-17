@@ -193,6 +193,18 @@ their history. How both comparisons were measured, and how to run them yourself,
   [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). One that says nothing
   shows nothing.
 
+### Remote access
+
+- **Open this Mac from your phone**: **Remote Access** at the top right slides in a panel with a QR code to scan.
+  [Tether](https://tether.ahabyte.com/about) does the work, a separate program that gives your phone this Mac's
+  projects, files and git, and new terminals. If you don't have it, **Install Tether** installs it with Homebrew.
+- **Two ways to connect**: a **Quick link** needs no Tether account (Cloudflare gives your Mac a random address, a
+  new one each time it starts), and a **Tether account** gives it an address that stays the same. Either way a login
+  protects it: for a quick link you create one on your phone the first time, with the code the panel shows.
+- **On until you stop it**, also after you quit Tern. A green dot on the button says so, because your Mac can then be
+  reached from the internet. **Stop** asks first: it ends what runs in your phone's terminals.
+- The terminals open in Tern stay in Tern; your phone gets its own. While your Mac sleeps, the link doesn't answer.
+
 ### Themes and settings
 
 - **A Settings page** (⌘, or the gear under the project list) that takes the place of the terminals, with its

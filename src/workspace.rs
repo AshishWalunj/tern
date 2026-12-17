@@ -28,7 +28,7 @@ use crate::git::{self, DiffBase};
 use crate::gitpanel::GitPanelEvent;
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, TerminalEntry};
 use crate::paths;
-use crate::remote;
+use crate::remote::{self, RemoteEvent, RemotePanel};
 use crate::repos::Repos;
 use crate::settings::{self, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
@@ -195,12 +195,17 @@ pub struct WorkspaceView {
     _watch: Option<Task<()>>,
     /// The command palette or quick open, while shown.
     palette: Option<OpenPalette>,
+    /// The Remote Access panel, while shown.
+    remote: Option<(Entity<RemotePanel>, Subscription)>,
     /// A short message at the bottom of the window, such as what Format document did.
     notice: Option<Notice>,
     notice_seq: u64,
     _subs: Vec<Subscription>,
     _disk: Task<()>,
 }
+
+/// Height of the title bar.
+const TITLE_BAR: f32 = 40.;
 
 /// Width of the collapsed list on the left.
 const COLLAPSED_RAIL: f32 = 52.;
@@ -282,6 +287,8 @@ impl WorkspaceView {
                     this.refresh_panels(cx);
                     this.pane.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
                     settings::check_file(cx);
+                    // Tether may have been started or stopped in a terminal; the panel shows more of it.
+                    if this.remote.is_some() { crate::tether::look(cx) } else { crate::tether::glance(cx) }
                 }
             }),
         ];
@@ -339,6 +346,7 @@ impl WorkspaceView {
             watch_seq: 0,
             _watch: None,
             palette: None,
+            remote: None,
             notice: None,
             notice_seq: 0,
             _subs: vec![],
@@ -2044,6 +2052,7 @@ impl WorkspaceView {
             "bindings": self.settings_page.as_ref().filter(|_| self.settings_open).and_then(|p| p.read(cx).test_bindings(cx)),
             "palette": self.palette.as_ref().map(|p| p.view.read(cx).test_state(cx)),
             "railCollapsed": self.ws.layout.rail_collapsed,
+            "remote": self.remote.is_some(),
             "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
         })
     }
@@ -2261,6 +2270,7 @@ impl WorkspaceView {
                     "new_text_file" => self.on_new_text_file(&NewTextFile, window, cx),
                     "toggle_files" => self.toggle_panel(Panel::Files, window, cx),
                     "toggle_git" => self.toggle_panel(Panel::Git, window, cx),
+                    "toggle_remote" => self.toggle_remote(window, cx),
                     "save" => self.on_save(&SaveFile, window, cx),
                     "close_tab" => self.on_close_tab(&CloseTab, window, cx),
                     "next_terminal" => self.cycle(1, window, cx),
@@ -2291,6 +2301,31 @@ impl WorkspaceView {
         self.pane.editor.update(cx, |ed, cx| ed.save_active(window, cx));
         // Saving settings.json here applies it at once.
         settings::check_file_now(cx);
+    }
+
+    /// Slide the Remote Access panel in, or take it away.
+    fn toggle_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            return self.close_remote(window, cx);
+        }
+        let panel = cx.new(RemotePanel::new);
+        let sub = cx.subscribe_in(&panel, window, |this, _, e: &RemoteEvent, window, cx| match e {
+            RemoteEvent::Close => this.close_remote(window, cx),
+        });
+        window.focus(&panel.focus_handle(cx), cx);
+        self.remote = Some((panel, sub));
+        cx.notify();
+    }
+
+    fn close_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((panel, _)) = self.remote.take() else { return };
+        // Back to the terminal, unless you are typing somewhere else by now.
+        if panel.focus_handle(cx).contains_focused(window, cx)
+            && let Some(t) = self.active.and_then(|i| self.terminals.get(i))
+        {
+            window.focus(&t.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -2504,7 +2539,7 @@ impl WorkspaceView {
         };
         let count = self.git_count.filter(|n| *n > 0);
         let bar = TitleBar::new()
-            .h(px(40.))
+            .h(px(TITLE_BAR))
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
@@ -2562,7 +2597,7 @@ impl WorkspaceView {
                             }))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Git, window, cx))),
                     )
-                    .child(remote::button()),
+                    .child(remote::button(self.remote.is_some(), cx).on_click(cx.listener(|this, _, window, cx| this.toggle_remote(window, cx)))),
             );
         // Files dropped from Finder on the title bar open in the editor.
         div()
@@ -3449,6 +3484,8 @@ impl Render for WorkspaceView {
             (false, false) => (Some(self.render_rail(cx)), None),
         };
         let notice = self.render_notice(cx);
+        // Under the title bar, and cut off at the window's edge while it slides in.
+        let remote = self.remote.as_ref().map(|(panel, _)| div().absolute().top(px(TITLE_BAR)).bottom_0().right_0().child(panel.clone()));
         let page = self.settings_page.clone().filter(|_| self.settings_open);
         // A mouse button pressed for a new binding doesn't run the one it has.
         let choosing = page.as_ref().is_some_and(|p| p.read(cx).is_choosing(cx));
@@ -3488,6 +3525,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::focus_terminal))
             .on_action(cx.listener(|this, _: &ToggleFiles, window, cx| this.toggle_panel(Panel::Files, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_panel(Panel::Git, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleRemote, window, cx| this.toggle_remote(window, cx)))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTerminal, window, cx| this.cycle(-1, window, cx)))
             .on_action(cx.listener(|this, _: &NextProject, window, cx| this.cycle_project(1, window, cx)))
@@ -3580,6 +3618,7 @@ impl Render for WorkspaceView {
                 )
             })
             .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))
+            .children(remote)
             .children(notice)
             .children(palette)
     }

@@ -279,6 +279,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("Sidebar", ToggleSidebar),
         MenuItem::action("Files", ToggleFiles),
         MenuItem::action("Git status", ToggleGit),
+        MenuItem::action("Remote Access", ToggleRemote),
         MenuItem::separator(),
         MenuItem::action("Focus terminal", FocusTerminal),
         MenuItem::action("Clear terminal", ClearTerminal),

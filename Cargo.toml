@@ -51,6 +51,8 @@ notify = "9"
 # Reading the file:// URLs macOS opens Tern with. GPUI already builds it.
 url = "2"
 schemars = "1"
+# The code a phone scans to open this Mac (src/remote.rs). It has no dependencies of its own.
+qrcodegen = "1.8"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [profile.release]

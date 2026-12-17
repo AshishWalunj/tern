@@ -121,7 +121,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 windows.push(state);
             }
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
-            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "prompt": prompt_state(cx), "opened": crate::browser::test_state(cx)})
+            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "tether": crate::tether::test_state(cx), "prompt": prompt_state(cx), "opened": crate::browser::test_state(cx)})
         }
         "prompt" => answer_prompt(req["answer"].as_str().unwrap_or(""), cx),
         "settings" => {

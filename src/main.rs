@@ -25,6 +25,7 @@ mod settings;
 mod settings_page;
 mod store;
 mod terminal;
+mod tether;
 mod theme;
 mod ui;
 mod update;
@@ -109,6 +110,7 @@ fn main() {
         settings::init(cx);
         cx.set_global(app::AppState::new());
         update::init(cx);
+        tether::init(cx);
         bindings::init(cx);
         app::register_global_actions(cx);
         app::set_menus(cx);

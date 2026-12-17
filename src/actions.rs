@@ -18,6 +18,7 @@ actions!(
         CloseWindow,
         ToggleFiles,
         ToggleGit,
+        ToggleRemote,
         FocusTerminal,
         ClearTerminal,
         NextTerminal,

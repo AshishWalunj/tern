@@ -197,6 +197,15 @@ pub fn hexa(hex: u32, alpha: f32) -> Hsla {
     h
 }
 
+/// A QR code's colours, the same in every theme: a camera looks for dark squares on white.
+pub const QR_LIGHT: Hsla = Hsla { h: 0., s: 0., l: 1., a: 1. };
+pub const QR_DARK: Hsla = Hsla { h: 0., s: 0., l: 0., a: 1. };
+
+/// `token`'s colour with some of `with` mixed in, for a surface of its own.
+pub fn tinted(token: Token, with: Token, t: f32) -> Hsla {
+    hexa(mix(hex(token), hex(with), t), 1.)
+}
+
 pub fn rgba(r: u8, g: u8, b: u8) -> Hsla {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: 1. }.into()
 }

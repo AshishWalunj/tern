@@ -96,6 +96,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
 | `src/browser.rs` | Opening web links from terminals, in Chrome or the default browser |
 | `src/update.rs` | Updates from GitHub releases: checking, downloading, checking the download, replacing the app |
+| `src/remote.rs`, `src/tether.rs` | Remote Access: its button and panel with the QR code; installing, starting and stopping Tether, and reading its state |
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
 | `scripts/` | `bundle.sh` builds Tern.app, `release.sh` publishes a version, `install.sh` installs the latest release |
@@ -130,6 +131,7 @@ node tests/projects.mjs                      # the tabs layout: projects, tabs, 
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: offer, checksum, install, restart
+node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
@@ -276,6 +278,8 @@ macOS-specific parts are:
 - `src/control.rs`: a Unix socket for the `tern` command and tests (a named pipe on Windows).
 - `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
 - `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.
+- `src/tether.rs`: Tether is installed with Homebrew, started through your login shell and asked about itself with
+  `curl`. Tether itself runs on Windows and Linux too.
 - `src/browser.rs`: Chrome is started with `open -b`; where that fails, the default browser opens the link.
 - `src/bindings.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
 - `scripts/bundle.sh`: the `.app` bundle.

@@ -263,6 +263,16 @@ Scope rule: few features. A new feature has to serve one of the four above.
     MB within the run, as `main`'s swing between 82 and 182); every project open 104–111 MB before and 64–111 MB
     after, 0–0.3% CPU both; four hidden projects printing 0.3–1.3% and 0.2–0.6%; the burst 0.51–0.93 s of CPU before
     and 0.76–1.12 s after; settled 112–131 MB and 99–126 MB. Release binary 18 KB larger.
+34. **Remote Access, through Tether** (2026-12-16, issue #64). The button that only announced it now slides in a panel
+    that installs [Tether](https://tether.ahabyte.com/about), starts and stops it, and shows the QR code a phone scans
+    (`src/remote.rs`, `src/tether.rs`). Tried with the real programs too: an install into a throwaway
+    Homebrew, and a start, a login and a stop of Tether with a stand-in for cloudflared, so nothing was public.
+    `tests/bench-projects.mjs` on an M4 Pro (release builds, three runs of `main` and three of this change, taken in
+    turns): idle 80 MB and 80–148 MB, every project open 98–104 MB and 76–98 MB, settled 115–119 MB and 108–116 MB,
+    idle CPU 0.1% and 0–0.1%, four hidden projects printing 0.5–1.2% and 0.6–0.7%, the burst 0.51–0.93 s of CPU and
+    0.51–1.14 s. The idle reading depends on how long memory stays near 180 MB after launch, which it does on any
+    build: over 16 more starts of each, that was 6.3 s and 6.7 s on average, and the benchmark's idle number would
+    have been over its 140 MB budget twice on `main` and once here. The release binary is 188 KB larger.
 
 ## Decisions and why
 
@@ -363,7 +373,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | The website is one static page in `site/`, hand-written with no framework: `index.html`, `style.css` and `main.js` | A page with its own title, description and structured data ranks where a README cannot. It was first built with a design kit (1.3 MB of it copied in); the redesign of 2026-12-07 replaced the kit with 50 KB of its own. Without JavaScript the page still reads in full: the charts show their final state. Its screenshots were taken through the test socket with a neutral prompt and a demo home folder, so no user name or private path shows. |
 | The website is verified in Google Search Console as a URL-prefix property (`https://nirmitee-tech.github.io/tern/`), by the file `site/googlee152813d9ceb1706.html` | Only GitHub controls the DNS of `github.io`, so a Domain property can't be verified there. The file has to stay: deleting or renaming it unverifies the site. The sitemap is submitted in Search Console by hand, because Google reads `robots.txt` only at the root of `nirmitee-tech.github.io`, which this project site does not control. |
 | No review stars, no FAQPage markup, and `robots.txt` and `llms.txt` kept only as files in `site/` | Google's software rich result needs ratings or reviews, and Tern has none to report honestly. Google no longer shows FAQ rich results for a site like this one. Crawlers read `robots.txt` only at the root of `nirmitee-tech.github.io`, which this project site does not control, so AI crawler rules can't be set from here; `llms.txt` may sit in a subpath, and Google says it neither helps nor hurts. A custom domain would put both at a root. |
-| A **Remote Access** button at the top right, marked "Soon", that only says the feature is coming | Asked for (2026-12-06): remote access to a workspace from another device is planned for the next update, and the button announces it now. Clicking it opens a card that says what it will do and when; nothing connects, listens or is saved (`src/remote.rs`). The card is gpui-component's popover with no state of Tern's own; memory and CPU measured the same before and after. The title bar's labelled buttons now share one style (`ui::titlebar_button`). |
+| A **Remote Access** button at the top right, marked "Soon", that only says the feature is coming (until item 34) | Asked for (2026-12-06): remote access to a workspace from another device is planned for the next update, and the button announces it now. Clicking it opens a card that says what it will do and when; nothing connects, listens or is saved (`src/remote.rs`). The card is gpui-component's popover with no state of Tern's own; memory and CPU measured the same before and after. The title bar's labelled buttons now share one style (`ui::titlebar_button`). |
+| Tether stays a separate program that Tern installs with Homebrew and runs, neither bundled nor rewritten | Asked for (issue #64). Bundling it with cloudflared would add tens of MB to a small app and tie the two releases together, and its source isn't public while Tern's is; rewriting it is about 11,000 lines of Go. This way it costs Tern nothing while it runs, updates on its own, and keeps running when Tern quits. |
+| Tern reads `~/.tether/run/state.json` and asks Tether's own server on this Mac (`/api/auth/state`), and reads no printed output except the link to approve a Mac, which is nowhere else | What Tether prints is for people and changes; the state file and that address are what its own `tether status` and app use. What it shows is what Tether says is running, not what was clicked: a Mac already on a Tether account stays on it when started as before. |
+| `tether` is started through the login shell | Tether saves the PATH it is started with for its terminals, git and cloudflared. Started straight from an app opened in Finder, it would replace the PATH of one set up in a terminal with a bare one. |
+| The Remote Access panel lies over the terminals and is tinted blue | Asked for: in from the right, about 30% of the window. Beside them it would resize every terminal, and full-screen programs such as Claude Code would draw themselves anew each time it opens. |
+| Tether's state is followed only while the panel shows; otherwise one small file is read when a window comes to the front | That is enough for the green dot, which matters because the Mac can then be reached from the internet. A change made in a terminal while Tern is in front shows when the panel opens or the window is next brought to the front. |
+| A quick link still asks for a login, made on the phone with a setup code | Asked for as "no sign-in": no Tether account is needed, but the link opens a shell on the Mac, so Tether never goes without a login and Tern shows its code. The code isn't in the QR code, so a photo of that alone gives nothing away. |
 | Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
@@ -472,6 +488,8 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
 
 ## Left out on purpose
 
+- Tern's open terminals on the phone: Tether runs terminals of its own. Handing it Tern's projects needs a way in on
+  Tether's side first (issue #64).
 - Search across the editor tabs on the right: declined.
 - The rest of what Warp does: only the four features above were wanted.
 

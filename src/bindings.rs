@@ -350,6 +350,8 @@ pub fn commands() -> Vec<Command> {
         cmd("toggleFiles", "Files", General, &["cmd-b"], Box::new(ToggleFiles)).listed("icons/folder.svg", &["explorer", "tree", "browser", "show", "hide"]),
         cmd("toggleGit", "Git status", Git, &["shift-cmd-g"], Box::new(ToggleGit))
             .listed("icons/git-branch.svg", &["changes", "commit", "diff", "show", "hide"]),
+        cmd("toggleRemote", "Remote Access", General, &[], Box::new(ToggleRemote))
+            .listed("icons/screen-share.svg", &["phone", "tether", "share", "link", "qr"]),
         cmd("focusTerminal", "Focus terminal", Terminal, &["cmd-j"], Box::new(FocusTerminal)).listed("icons/terminal.svg", &[]),
         cmd("clearTerminal", "Clear terminal", Terminal, &["cmd-k in terminal"], Box::new(ClearTerminal)).listed("icons/terminal.svg", &["reset"]),
         cmd("nextTerminal", "Next terminal", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
