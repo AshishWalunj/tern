@@ -5,12 +5,11 @@
 // tag then starts .github/workflows/release.yml, which builds Tern.app and publishes the release.
 //
 // It releases only when the app changed since the last version: src/, Cargo.toml, Cargo.lock, assets/, bin/ or
-// scripts/bundle.sh. Docs, tests, the website or CI alone would make everyone download the same app again.
+// scripts/bundle.sh. Docs, tests or CI alone would make everyone download the same app again.
 // By default the version goes up a minor step when a feat/ branch was merged since the last one (0.4.1 → 0.5.0),
 // else a patch step (0.4.1 → 0.4.2); --bump=patch, minor or major picks the step instead.
 //
-// It sets the version in Cargo.toml, Cargo.lock and the website's description of the app, commits "Release vX.Y.Z"
-// and tags it. It pushes nothing.
+// It sets the version in Cargo.toml and Cargo.lock, commits "Release vX.Y.Z" and tags it. It pushes nothing.
 //
 //   node scripts/auto-release.mjs --dry-run    say what the next release would be, change nothing
 //   node scripts/auto-release.mjs              make the commit and the tag
@@ -95,15 +94,6 @@ const writes = {
   'Cargo.toml': once('Cargo.toml', cargoToml, /^version = "[^"]+"/m, `version = "${next}"`),
   'Cargo.lock': once('Cargo.lock', fs.readFileSync('Cargo.lock', 'utf8'), /(\[\[package\]\]\nname = "tern"\nversion = ")[^"]+"/, `$1${next}"`),
 };
-// The website's description of the app for search engines: its version, date and release notes. Optional: a
-// release doesn't wait for it.
-const site = 'site/index.html';
-const appInfo = /("softwareVersion": ")[^"]*(",\s*"dateModified": ")[^"]*(",\s*"releaseNotes": "https:\/\/github\.com\/[^"]+\/releases\/tag\/v)[^"]*"/;
-try {
-  writes[site] = once(site, fs.readFileSync(site, 'utf8'), appInfo, `$1${next}$2${new Date().toISOString().slice(0, 10)}$3${next}"`);
-} catch (e) {
-  console.log(`The website's version was left as it is (${e.message}).`);
-}
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);
 const files = Object.keys(writes);
 git('commit', '-q', '-m', `Release v${next}`, '--', ...files);

@@ -4,5 +4,3 @@ graphify-out/
 LICENSE
 CODE_OF_CONDUCT.md
 SECURITY.md
-# The website: one page and the design kit files it uses, not Tern's source.
-site/

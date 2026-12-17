@@ -23,7 +23,7 @@ jobs:
       - run:
           name: Skip when nothing in the app changed
           command: |
-            # Docs, the website and packaging can't change memory or CPU; skipping saves macOS minutes.
+            # Docs and packaging can't change memory or CPU; skipping saves macOS minutes.
             # The check still reports success, so a required check isn't left waiting.
             # A release commit (auto-release.yml) changes only the version; the merge before it was measured.
             subject=$(git log -1 --format=%s)
@@ -41,9 +41,9 @@ jobs:
             fi
             changed=$(git diff --name-only "$base" HEAD)
             printf 'Changed since %s:\n%s\n' "$base" "$changed"
-            app=$(printf '%s\n' "$changed" | grep -vE '^(docs/|site/|packaging/|Casks/|assets/|\.github/|[^/]+\.md$)' || true)
+            app=$(printf '%s\n' "$changed" | grep -vE '^(docs/|packaging/|Casks/|assets/|\.github/|[^/]+\.md$)' || true)
             if [ -n "$changed" ] && [ -z "$app" ]; then
-              echo "Only docs, the website or packaging changed: no benchmark needed."
+              echo "Only docs or packaging changed: no benchmark needed."
               circleci-agent step halt
             fi
       - run:

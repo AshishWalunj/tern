@@ -102,7 +102,6 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `scripts/` | `bundle.sh` builds Tern.app, `release.sh` publishes a version, `install.sh` installs the latest release |
 | `Casks/tern.rb` | The Homebrew cask: this repository is also its tap |
 | `packaging/chocolatey/` | The Chocolatey package for Windows, not published until Tern builds there |
-| `site/` | The website (one static page), published to GitHub Pages by `.github/workflows/pages.yml` |
 | `tests/` | End-to-end tests and benchmarks (Node scripts) |
 | `docs/history.md` | The decision log: what was built, why, and what was tried |
 
@@ -172,7 +171,7 @@ node tests/measure.mjs target/release/tern   # one project: idle, files open, ba
 `tests/bench-projects.mjs` opens Tern with five git projects in the tabs layout, two terminals each, and measures
 memory and CPU idle, after every project's files, a diff and its Git panel are open, while four hidden projects
 print like dev servers, during a burst of 300,000 lines, and settled afterwards. CircleCI runs it on an M4 Pro Mac
-for every pull request that changes the app (not for docs, the website or packaging alone) and fails the check when
+for every pull request that changes the app (not for docs or packaging alone) and fails the check when
 a number goes over `tests/bench-budget.json`; the numbers are in the job's output and its Tests tab. Raise a budget
 only in the pull request that needs it, saying why the cost is worth it; lower it when Tern gets lighter.
 
@@ -229,11 +228,11 @@ gh workflow run auto-release.yml -R Nirmitee-tech/tern -f bump=major  # or patch
 It runs `scripts/auto-release.mjs`, which:
 
 - releases only when the app changed since the last version (`src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `bin/`
-  or `scripts/bundle.sh`): docs, tests, the website or CI alone make no release;
+  or `scripts/bundle.sh`): docs, tests or CI alone make no release;
 - goes up the step you chose, or by default a minor version when a `feat/` branch was merged since the last
   release (0.4.1 → 0.5.0), else a patch version (0.4.1 → 0.4.2);
-- sets the version in `Cargo.toml`, `Cargo.lock` and the website's description of the app, commits
-  `Release vX.Y.Z`, tags it and pushes both. `node scripts/auto-release.mjs --dry-run` says what it would do.
+- sets the version in `Cargo.toml` and `Cargo.lock`, commits `Release vX.Y.Z`, tags it and pushes both.
+  `node scripts/auto-release.mjs --dry-run` says what it would do.
 
 So never change the version in a pull request. To release from your own machine instead, run
 `scripts/release.sh 1.0.0` from an up-to-date `main`: it sets the version, commits, tags and pushes.
