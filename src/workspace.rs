@@ -1599,9 +1599,6 @@ impl WorkspaceView {
         Some(
             div()
                 .id("notice")
-                .absolute()
-                .bottom(px(16.))
-                .right(px(16.))
                 .max_w(px(460.))
                 .flex()
                 .gap(px(9.))
@@ -1621,6 +1618,15 @@ impl WorkspaceView {
                 .child(div().flex_1().min_w_0().text_color(c(theme::TEXT)).child(n.text.clone()))
                 .into_any_element(),
         )
+    }
+
+    /// The update card where no full list on the left holds it: the projects are on top, or collapsed to squares.
+    fn render_update(&self, cx: &App) -> Option<Div> {
+        if self.settings_open || !(self.projects_on_top(cx) || self.ws.layout.rail_collapsed) {
+            return None;
+        }
+        let card = crate::update::banner(cx)?;
+        Some(div().w(px(240.)).rounded(px(8.)).bg(c(theme::RAISED)).shadow_lg().occlude().child(card))
     }
 
     // ---------- sections: headings that hold projects in the project list ----------
@@ -2782,7 +2788,7 @@ impl WorkspaceView {
                     })),
             )
             // A new version, offered next to the settings button.
-            .children(crate::update::banner(cx))
+            .children(crate::update::banner(cx).map(|card| card.mx(px(6.)).mb(px(6.))))
             .child(
                 div()
                     .flex()
@@ -3483,7 +3489,10 @@ impl Render for WorkspaceView {
             (false, true) => (Some(self.render_rail_collapsed(cx)), None),
             (false, false) => (Some(self.render_rail(cx)), None),
         };
-        let notice = self.render_notice(cx);
+        // In the corner, one above the other.
+        let (update, notice) = (self.render_update(cx), self.render_notice(cx));
+        let corner = (update.is_some() || notice.is_some())
+            .then(|| div().absolute().bottom(px(16.)).right(px(16.)).flex().flex_col().items_end().gap(px(10.)).children(update).children(notice));
         // Under the title bar, and cut off at the window's edge while it slides in.
         let remote = self.remote.as_ref().map(|(panel, _)| div().absolute().top(px(TITLE_BAR)).bottom_0().right_0().child(panel.clone()));
         let page = self.settings_page.clone().filter(|_| self.settings_open);
@@ -3619,7 +3628,7 @@ impl Render for WorkspaceView {
             })
             .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))
             .children(remote)
-            .children(notice)
+            .children(corner)
             .children(palette)
     }
 }

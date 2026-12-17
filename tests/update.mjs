@@ -1,9 +1,11 @@
-// Checks the updater through the control socket (TERN_TEST=1) against a release made on disk: the release is
-// offered after the automatic check, "Later" hides it, a manual check says when Tern is up to date, a download
-// that doesn't match its checksum is refused and leaves the app alone, Retry installs it in place of the app,
-// and Restart, clicked on the card or the Settings page, asks about running programs and unsaved files, then
-// quits and opens the new app.
-// TERN_UPDATE_URL points the updater at the fake release and TERN_UPDATE_APP at a fake installed app.
+// Checks the updater through the control socket (TERN_TEST=1) against a release made on disk: a check that failed
+// is tried again soon, a release that comes out while Tern is open is offered, also after the Mac slept, and the
+// card that offers it shows wherever the projects are. The release is offered after the automatic check, "Later"
+// hides it, a manual check says when Tern is up to date, a download that doesn't match its checksum is refused and
+// leaves the app alone, Retry installs it in place of the app, and Restart, clicked on the card or the Settings
+// page, asks about running programs and unsaved files, then quits and opens the new app.
+// TERN_UPDATE_URL points the updater at the fake release, TERN_UPDATE_APP at a fake installed app, and
+// TERN_UPDATE_EVERY sets the seconds between checks.
 // Build first: cargo build --features test-support   Usage: node tests/update.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -61,12 +63,13 @@ const publish = (tag) => fs.writeFileSync(latest, JSON.stringify({
     { name: 'Tern-macos.zip.sha256', browser_download_url: 'file://' + shaFile },
   ],
 }));
-publish('v9.9.9');
 fs.writeFileSync(shaFile, goodSha);
 const plistVersion = (app) => execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(app, 'Contents/Info.plist')], { encoding: 'utf8' }).trim();
 
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
-fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'update', folder: work, terminals: [{ id: 't1', cwd: work }], activeTerminalId: 't1', openFiles: [], layout }] }));
+const savedState = JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'update', folder: work, terminals: [{ id: 't1', cwd: work }], activeTerminalId: 't1', openFiles: [], layout }] });
+
+const FLOATING_LATER = { x: 1370, y: 795 }; // the card's close button, at the bottom right
 
 const failures = [];
 const check = (ok, what) => {
@@ -89,22 +92,47 @@ async function connect() {
   throw new Error('no control socket');
 }
 
-const env = { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1', TERN_UPDATE_URL: 'file://' + latest, TERN_UPDATE_APP: installed };
-const child = spawn(bin, [], { env, stdio: 'ignore' });
-const exited = new Promise((r) => child.once('exit', r));
-try {
+// Opens Tern afresh; `more` adds to its environment.
+let child;
+async function start(more = {}) {
+  fs.rmSync(path.join(ud, 'tern.sock'), { force: true });
+  fs.writeFileSync(path.join(ud, 'state.json'), savedState);
+  const env = { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1', TERN_UPDATE_URL: 'file://' + latest, TERN_UPDATE_APP: installed, ...more };
+  child = spawn(bin, [], { env, stdio: 'ignore' });
+  const exited = new Promise((r) => child.once('exit', r));
   const { send, close } = await connect();
-  const update = async () => (await send({ cmd: 'state' })).update;
   const waitUpdate = async (pred, ms = 10000) => {
     const t0 = Date.now();
     let u;
     while (Date.now() - t0 < ms) {
-      u = await update();
+      u = (await send({ cmd: 'state' })).update;
       if (pred(u)) return u;
       await sleep(100);
     }
     return u;
   };
+  return { send, close, exited, waitUpdate };
+}
+
+try {
+  // Left open (#68), with six seconds between checks rather than an hour. The release server can't be reached at
+  // first: that is tried again soon, and then a release that comes out is offered without asking.
+  {
+    const { send, close, exited, waitUpdate } = await start({ TERN_UPDATE_EVERY: '6' });
+    let u = await waitUpdate((u) => u.checked === 'failed');
+    check(u.checked === 'failed' && u.status === 'idle', `a failed automatic check shows no card (${JSON.stringify(u)})`);
+    publish('v0.0.1');
+    u = await waitUpdate((u) => u.checked === 'ok', 4000);
+    check(u.checked === 'ok', `and is tried again before the next one is due (${u.checked})`);
+    publish('v9.9.9');
+    u = await waitUpdate((u) => u.status === 'available');
+    check(u.status === 'available' && u.version === '9.9.9', `a release that comes out while Tern is open is offered (${u.status})`);
+    close();
+    child.kill();
+    await exited;
+  }
+
+  const { send, close, exited, waitUpdate } = await start();
   const shot = async (name) => {
     await sleep(300);
     await send({ cmd: 'screenshot', path: path.join(shots, name) });
@@ -130,6 +158,38 @@ try {
   await send({ cmd: 'update', op: 'check' });
   u = await waitUpdate((u) => u.status === 'available');
   check(u.status === 'available', `checking again offers it again (${u.status})`);
+
+  // Timers stand still while the Mac sleeps, so waking up looks at the clock: an hour or more since the last
+  // check makes one due, a minute doesn't.
+  publish('v0.0.1');
+  await send({ cmd: 'update', op: 'check' });
+  await waitUpdate((u) => u.status === 'uptodate');
+  await waitUpdate((u) => u.status === 'idle', 8000);
+  publish('v9.9.9');
+  await send({ cmd: 'update', op: 'woke', asleep: 60 });
+  u = await waitUpdate((u) => u.status === 'available', 2000);
+  check(u.status === 'idle', `waking after a minute doesn't check (${u.status})`);
+  await send({ cmd: 'update', op: 'woke', asleep: 2 * 60 * 60 });
+  u = await waitUpdate((u) => u.status === 'available');
+  check(u.status === 'available', `waking after two hours checks, and offers the release (${u.status})`);
+
+  // With no full list on the left to hold it, the card floats at the bottom right: its "Later" is clicked there.
+  const clickLater = async (what) => {
+    await send({ cmd: 'update', op: 'check' });
+    const before = await waitUpdate((u) => u.status === 'available');
+    await shot(`update-card-${what.replaceAll(' ', '-')}.png`);
+    await send({ cmd: 'mouse', kind: 'click', ...FLOATING_LATER });
+    const u = await waitUpdate((u) => u.status === 'idle', 2000);
+    check(before.status === 'available' && u.status === 'idle', `the card shows ${what} (${before.status}, after "Later": ${u.status})`);
+  };
+  await send({ cmd: 'action', name: 'toggle_sidebar' });
+  await clickLater('with the sidebar collapsed');
+  await send({ cmd: 'settings', op: 'projects', value: 'top' });
+  await clickLater('with the projects on top');
+  await send({ cmd: 'settings', op: 'projects', value: 'left' });
+  await send({ cmd: 'action', name: 'toggle_sidebar' });
+  await send({ cmd: 'update', op: 'check' });
+  await waitUpdate((u) => u.status === 'available');
 
   // A download that doesn't match its checksum is refused, and the app is left alone.
   fs.writeFileSync(shaFile, `${'0'.repeat(64)}  Tern-macos.zip\n`);
@@ -221,8 +281,8 @@ try {
   console.error(e);
   failures.push(String(e));
 } finally {
-  child.kill();
-  if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true });
+  child?.kill();
+  if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
 process.exit(failures.length ? 1 : 0);

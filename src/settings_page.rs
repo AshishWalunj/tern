@@ -447,7 +447,15 @@ impl SettingsPage {
         let installed = u.app.is_some();
         let (state, button): (String, Option<update::Action>) = match &u.status {
             _ if !installed => ("This is a development build, not an installed Tern.app, so it doesn't update itself.".into(), None),
-            Status::Idle | Status::UpToDate => ("Up to date, as of the last check.".into(), Some(("Check now", |cx| update::check(true, cx)))),
+            Status::Idle | Status::UpToDate => {
+                let state = match &u.checked {
+                    None => "Not checked yet.".into(),
+                    Some(Ok(())) => "Up to date, as of the last check.".into(),
+                    Some(Err(error)) if auto => format!("{error} Tern tries again in a few minutes."),
+                    Some(Err(error)) => error.clone(),
+                };
+                (state, Some(("Check now", |cx| update::check(true, cx))))
+            }
             Status::Checking => ("Checking…".into(), None),
             Status::Available(r) => (format!("Tern {} is available.", r.version), Some(("Update", update::install))),
             Status::Downloading(r) => (format!("Downloading Tern {} and checking it…", r.version), None),
@@ -472,7 +480,7 @@ impl SettingsPage {
                 row(format!("Tern {}", update::current()), state, controls),
                 row(
                     "Check automatically",
-                    "Look for a new version a few seconds after Tern starts and every six hours. Updating always waits for you.",
+                    "Look for a new version a few seconds after Tern starts and every hour. Updating always waits for you.",
                     Switch::new("check-updates").checked(auto).on_click(|_, _, cx| settings::update(cx, |f| f.check_for_updates = !f.check_for_updates)),
                 ),
             ],

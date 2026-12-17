@@ -1,15 +1,16 @@
 //! Updates from the project's GitHub releases. Tern asks GitHub for the latest release a few
-//! seconds after it starts and then every six hours; when that release is newer than this build,
-//! the list on the left offers it next to the settings button. Updating downloads the release's
-//! zip, checks it against the release's SHA-256 file and puts the new app in place of this one; a
-//! restart then runs it.
+//! seconds after it starts and then every hour, sleep included; when that release is newer than
+//! this build, a card offers it: next to the settings button in the list on the left, or at the
+//! bottom right when that list isn't shown in full. Updating downloads the release's zip, checks
+//! it against the release's SHA-256 file and puts the new app in place of this one; a restart then
+//! runs it.
 //!
 //! macOS only: it uses curl, ditto, shasum, plutil and codesign, which every Mac has, so Tern
 //! needs no HTTP library. Only a build running from Tern.app checks; development builds don't.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -22,8 +23,9 @@ use crate::ui;
 const LATEST: &str = "https://api.github.com/repos/Nirmitee-tech/tern/releases/latest";
 /// The release file that holds the app; its checksum is this name plus ".sha256".
 pub const ASSET: &str = "Tern-macos.zip";
-const FIRST_CHECK: Duration = Duration::from_secs(5);
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// After Tern starts or the Mac wakes: the network may still be coming up.
+const SETTLE: Duration = Duration::from_secs(5);
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// This build's version.
 pub fn current() -> &'static str {
@@ -64,6 +66,11 @@ pub struct Updates {
     /// A version you said "Later" to: not offered again by an automatic check.
     later: Option<String>,
     checking: bool,
+    /// How the last check went; None before the first one.
+    pub checked: Option<Result<(), String>>,
+    /// When the next automatic check is due, by the clock, and the timer that waits for it.
+    due: SystemTime,
+    timer: Option<Task<()>>,
 }
 
 impl Global for Updates {}
@@ -87,23 +94,58 @@ fn enabled(cx: &App) -> bool {
     cx.global::<crate::settings::Settings>().file.check_for_updates
 }
 
-/// Start checking: soon after launch, then every six hours.
+fn settle() -> Duration {
+    if std::env::var_os("TERN_UPDATE_URL").is_some() { Duration::ZERO } else { SETTLE }
+}
+
+/// The time between checks (TERN_UPDATE_EVERY, in seconds, for tests).
+fn check_every() -> Duration {
+    std::env::var("TERN_UPDATE_EVERY").ok().and_then(|s| s.parse().ok()).map_or(CHECK_EVERY, Duration::from_secs)
+}
+
+/// Start checking: soon after launch, then every hour.
 pub fn init(cx: &mut App) {
     let app = installed_app();
     let active = app.is_some();
-    cx.set_global(Updates { status: Status::Idle, app, later: None, checking: false });
+    cx.set_global(Updates { status: Status::Idle, app, later: None, checking: false, checked: None, due: SystemTime::now(), timer: None });
     if !active {
         return;
     }
-    let first = if std::env::var_os("TERN_UPDATE_URL").is_some() { Duration::ZERO } else { FIRST_CHECK };
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(first).await;
-        loop {
-            cx.update(|cx| check(false, cx));
-            cx.background_executor().timer(CHECK_EVERY).await;
-        }
-    })
-    .detach();
+    schedule(settle(), cx);
+    cx.on_system_wake(woke).detach();
+}
+
+/// Make the next automatic check `wait` from now, in place of the one that was coming.
+fn schedule(wait: Duration, cx: &mut App) {
+    let timer = cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        cx.update(|cx| {
+            // First, so there is a next one even when this check doesn't run (one is running, or they are off).
+            schedule(check_every(), cx);
+            check(false, cx);
+        });
+    });
+    let u = cx.global_mut::<Updates>();
+    u.due = SystemTime::now() + wait;
+    u.timer = Some(timer);
+}
+
+/// The Mac woke up. Timers stand still while it sleeps, so wait only for what the clock says is left.
+fn woke(cx: &mut App) {
+    let wait = until_due(cx.global::<Updates>().due, SystemTime::now(), check_every());
+    schedule(wait.max(settle()), cx);
+}
+
+/// How long until `due`: nothing once it has passed, and never more than `every`, however far the clock was set back.
+fn until_due(due: SystemTime, now: SystemTime, every: Duration) -> Duration {
+    due.duration_since(now).unwrap_or_default().min(every)
+}
+
+/// For tests: wake up as if the Mac had slept for `asleep`.
+pub fn test_woke(asleep: Duration, cx: &mut App) {
+    let u = cx.global_mut::<Updates>();
+    u.due = u.due.checked_sub(asleep).unwrap_or(SystemTime::UNIX_EPOCH);
+    woke(cx);
 }
 
 fn set_status(status: Status, cx: &mut App) {
@@ -128,8 +170,17 @@ pub fn check(manual: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
+            if result.is_err() {
+                // Offline or GitHub busy: try again well before the next check would be.
+                schedule(check_every() / 6, cx);
+            }
             let u = cx.global_mut::<Updates>();
             u.checking = false;
+            u.checked = Some(result.as_ref().map(|_| ()).map_err(String::clone));
+            if matches!(u.status, Status::Downloading(_) | Status::Ready(_)) {
+                // You clicked Update while this check ran: what that shows stays.
+                return;
+            }
             let status = match result {
                 Ok(Some(r)) if is_newer(&r.version, current()) => {
                     if !manual && u.later.as_deref() == Some(r.version.as_str()) {
@@ -141,7 +192,6 @@ pub fn check(manual: bool, cx: &mut App) {
                 Ok(_) if manual => Status::UpToDate,
                 Ok(_) => Status::Idle,
                 Err(error) if manual => Status::Failed { release: None, error },
-                // Offline or GitHub busy: try again at the next check.
                 Err(_) => u.status.clone(),
             };
             let up_to_date = status == Status::UpToDate;
@@ -376,7 +426,8 @@ pub fn test_state(cx: &App) -> Value {
         Status::Ready(r) => ("ready", Some(r), None),
         Status::Failed { release, error } => ("failed", release.as_ref(), Some(error.clone())),
     };
-    serde_json::json!({"status": status, "version": release.map(|r| r.version.clone()), "error": error, "current": current(), "app": u.app})
+    let checked = u.checked.as_ref().map(|r| if r.is_ok() { "ok" } else { "failed" });
+    serde_json::json!({"status": status, "version": release.map(|r| r.version.clone()), "error": error, "checked": checked, "current": current(), "app": u.app})
 }
 
 /// Whether there is something to act on: the settings button then carries a dot.
@@ -387,9 +438,8 @@ pub fn needs_attention(cx: &App) -> bool {
 /// A button for an update: its label and what a click does.
 pub type Action = (&'static str, fn(&mut App));
 
-/// The card above the settings button that offers an update and shows how it is going, or None
-/// when there is nothing to say.
-pub fn banner(cx: &App) -> Option<AnyElement> {
+/// The card that offers an update and shows how it is going, or None when there is nothing to say.
+pub fn banner(cx: &App) -> Option<Stateful<Div>> {
     let status = cx.global::<Updates>().status.clone();
     let (icon, tint, title, detail, action): (&'static str, theme::Token, String, String, Option<Action>) = match &status {
         Status::Idle => return None,
@@ -419,8 +469,6 @@ pub fn banner(cx: &App) -> Option<AnyElement> {
         .flex()
         .flex_col()
         .gap(px(7.))
-        .mx(px(6.))
-        .mb(px(6.))
         .pl(px(10.))
         .pr(px(if dismissable { 26. } else { 10. }))
         .py(px(9.))
@@ -481,13 +529,23 @@ pub fn banner(cx: &App) -> Option<AnyElement> {
                     .child(ui::icon("icons/close.svg", 12.)),
             )
         });
-    Some(card.into_any_element())
+    Some(card)
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in GPUI's `test` macro in place of the standard one.
-    use super::{is_newer, parse_checksum, parse_release};
+    use super::{is_newer, parse_checksum, parse_release, until_due};
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn waits_by_the_clock() {
+        let hour = Duration::from_secs(3600);
+        let now = SystemTime::now();
+        assert_eq!(until_due(now + hour / 4, now, hour), hour / 4, "a short sleep leaves the rest of the wait");
+        assert_eq!(until_due(now - hour * 8, now, hour), Duration::ZERO, "a night's sleep makes it due");
+        assert_eq!(until_due(now + hour * 48, now, hour), hour, "a clock set back doesn't put it off for days");
+    }
 
     #[test]
     fn compares_versions() {

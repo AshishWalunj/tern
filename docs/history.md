@@ -368,7 +368,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Dragging moves terminals in the saved list; projects and sections are then kept together where each first appears | The order of terminals in `state.json` stays the only record of order, so nothing else had to be saved and both layouts read the same list (`src/arrange.rs`, unit-tested). A project dropped next to another joins that one's section; dropped on a section, it goes in at the end. |
 | Where a drag lands is worked out in one listener per list, from the rows' places as last drawn | One place decides before / after / into for every kind of row, and a row needs no drop code of its own. A line marks before or after, a tint marks into, and the dragged label sits beside the pointer so it doesn't cover the line. The tests read the same places to drag real rows. |
 | Updates come from the repository's GitHub releases, fetched with `curl`; downloads are checked with `shasum`, unpacked with `ditto` and checked with `codesign` | Every Mac has these programs, so Tern needs no HTTP or zip library and the binary grew 80 KB. The repository is public, so no token is needed; `TERN_UPDATE_URL` points the updater elsewhere (the tests use a release on disk). A development build, not running from a Tern.app, doesn't check. |
-| Check a few seconds after start and every six hours; say nothing unless there is a new version; never update without a click | One small request per check, well inside GitHub's limit for unauthenticated clients. Offline or a failed check stays quiet and is tried again next time; a check you ask for says "up to date" or what went wrong. "Later" hides that version until you check again. |
+| Check a few seconds after start and every hour (every six until issue #68); say nothing unless there is a new version; never update without a click | One small request per check, well inside GitHub's limit for unauthenticated clients (60 an hour for an address, which an office shares). Offline or a failed check stays quiet and is tried again after ten minutes; Settings → Updates says how the last one went. A check you ask for says "up to date" or what went wrong. "Later" hides that version until you check again. |
 | An update replaces the app only after its checksum, bundle identifier, version and signature match, then swaps it in with two renames | The new app is unpacked next to the old one (same disk), so the swap can't leave a half-copied app; if the second rename fails, the old app is put back. A wrong download leaves the installed app untouched. |
 | Restart quits Tern and a small shell waits for it to exit, then opens the new app | The usual quit path runs first, so unsaved files are asked about and workspaces are saved; when programs are running in terminals, Tern asks before stopping them. Terminals reopen in their folders. |
 | Releases are built for Apple silicon only and signed ad hoc; teammates install with `curl … \| sh` | The machine this was built on runs macOS 27, which runs only on Apple silicon, and an Intel build would double build time and download size. Files curl downloads aren't quarantined, so macOS opens the app without the warning an unsigned browser download gets. A Developer ID and notarization would remove that warning for browser downloads. |
@@ -480,6 +480,14 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   questions are now asked once the event is handled (`cx.defer`). The test socket's `Restart` skipped the click, so
   it never showed; in tests, questions are now drawn in the window and answered through the socket
   (`tests/update.mjs`).
+
+- The card that offers a new version rarely showed in a Tern left open (issue #68). Checks were six hours apart, and
+  GPUI's timers count `mach_absolute_time`, which stands still while the Mac sleeps, so on a laptop the next one could
+  be most of a day away; a check that failed (no Wi-Fi yet after login, GitHub's limit for a shared address) was
+  dropped and waited as long again. Tern now keeps when the next check is due by the clock, and looks at it when the
+  Mac wakes (`cx.on_system_wake`), so nothing polls. The card was also only in the full list on the left: with the
+  projects collapsed to squares or on top there was just the dot on the settings button. There it now floats at the
+  bottom right, where notices show and where it covers the least of a terminal (`tests/update.mjs`).
 
 - Closing a file with unsaved changes could close a diff of the same file instead and leave the file open, when the
   diff's tab came first: the answer to "Save changes?" looked the tab up by its path, which both have. For the same

@@ -143,11 +143,13 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         }
         "update" => {
             // The updater, as its card and the Settings page drive it: "check", "install", "later", "restart".
+            // "woke": the Mac wakes after `asleep` seconds.
             match req["op"].as_str().unwrap_or("") {
                 "check" => crate::update::check(true, cx),
                 "install" => crate::update::install(cx),
                 "later" => crate::update::later(cx),
                 "restart" => crate::update::restart(cx),
+                "woke" => crate::update::test_woke(std::time::Duration::from_secs(req["asleep"].as_u64().unwrap_or(0)), cx),
                 _ => return json!({"error": "unknown update op"}),
             }
             crate::update::test_state(cx)

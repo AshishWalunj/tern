@@ -111,7 +111,7 @@ pub struct SettingsFile {
     /// Keys and mouse buttons of commands changed from their defaults (src/bindings.rs).
     pub bindings: crate::bindings::Chosen,
     pub open_links_in: LinkBrowser,
-    /// Look for a new release when Tern starts and every six hours.
+    /// Look for a new release when Tern starts and every hour.
     pub check_for_updates: bool,
     /// Keys Tern does not know, kept so rewriting the file does not lose them.
     #[serde(flatten)]

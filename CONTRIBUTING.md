@@ -129,7 +129,7 @@ node tests/complete.mjs                      # Tab reaching the shell, path sugg
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
-node tests/update.mjs                        # the updater against a release made on disk: offer, checksum, install, restart
+node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
@@ -213,7 +213,7 @@ colours people set in `settings.json` reach every part of the app.
 ## Releasing
 
 Installed copies of Tern update themselves from this repository's GitHub releases, so a release reaches everyone
-within six hours (or at once from **Check for Updates…**). The Homebrew cask, the website's **Download** button
+within about an hour (or at once from **Check for Updates…**). The Homebrew cask, the website's **Download** button
 (`Tern.dmg`) and `scripts/install.sh` always take the latest release too.
 
 **A maintainer releases by hand; merging to `main` releases nothing.** Many pull requests go in between two

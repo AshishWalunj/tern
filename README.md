@@ -213,9 +213,10 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
 - **One settings file** for the theme, the terminal font, where the projects go and any colour you want to
   change. See [Settings](#settings).
-- **Updates in the app.** Tern looks for a new release a few seconds after it starts and every six hours. When there
-  is one, a card next to the settings button offers it (and the button gets a dot): **Update** downloads it, checks it
-  and puts it in place of the app; **Restart** then opens the new version, with your terminals back in their folders.
+- **Updates in the app.** Tern looks for a new release a few seconds after it starts and every hour. When there is
+  one, a card at the bottom of the window offers it (and the settings button gets a dot): **Update** downloads it,
+  checks it and puts it in place of the app; **Restart** then opens the new version, with your terminals back in their
+  folders.
   **Tern → Check for Updates…** and **Settings → Updates** check at once.
 
 ## Install
@@ -353,7 +354,7 @@ current value, so the file always shows what you can set.
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
-| `checkForUpdates` | `true` to look for a new release when Tern starts and every six hours (updating always waits for you), `false` to check only when asked |
+| `checkForUpdates` | `true` to look for a new release when Tern starts and every hour (updating always waits for you), `false` to check only when asked |
 
 Colour names: `background`, `sidebar`, `selected`, `hover`, `surface`, `border`, `borderStrong`, `borderHover`,
 `text`, `textSoft`, `textStrong`, `muted`, `faint`, `accent`, `accentHover`, `accentActive`, `onAccent`,
