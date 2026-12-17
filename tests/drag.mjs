@@ -3,7 +3,7 @@
 // out of it, a whole section dragged), tabs dragged along the tab bar, onto another project or past the end of the
 // list. The order and the sections are saved. Then with the projects on top: projects and sections dragged across
 // the bar, a section folded away with a click, and a tab dropped on a project there, taking its project's open
-// files along.
+// files along. Then projects with no terminal: dragged, dropped in a section and out of it, and given a tab.
 // Build first: cargo build --features test-support   Usage: node tests/drag.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { spawn } from 'node:child_process';
@@ -241,6 +241,58 @@ try {
   check(!s.groups.some((g) => g.id === 'g2') && !s.projects.some((p) => p.name === 'web'), 'the project it left, now empty, is gone');
   check(s.tabs.includes('index.html'), `and its open files go with it (${JSON.stringify(s.tabs)})`);
   await shot('drag-8-top-tab.png');
+
+  // A project whose terminals were closed drags like the others, next to one with terminals or past the end.
+  const counts = (s) => s.projects.map((p) => `${p.name}:${p.count}`).join(' ');
+  await send({ cmd: 'settings', op: 'projects', value: 'left' });
+  await send({ cmd: 'project', op: 'remove_section', section: 0 });
+  await send({ cmd: 'project', op: 'close_terminals', index: 1 });
+  await send({ cmd: 'prompt', answer: 'Close' });
+  s = await drawn();
+  check(counts(s) === 'notes:2 blog:0 api:1', `a project whose terminals were closed keeps its place (${counts(s)})`);
+  await drag(rect(s, 'project', 'blog'), rect(s, 'project', 'notes'), 'before');
+  s = await drawn();
+  check(counts(s) === 'blog:0 notes:2 api:1', `an empty project is dragged before another (${counts(s)})`);
+  await drag(rect(s, 'project', 'blog'), rect(s, 'project', 'notes'), 'after');
+  s = await drawn();
+  check(counts(s) === 'notes:2 blog:0 api:1', `and after it (${counts(s)})`);
+  await drag(rect(s, 'project', 'notes'), rect(s, 'project', 'blog'), 'after');
+  s = await drawn();
+  check(counts(s) === 'blog:0 notes:2 api:1', `a project is dragged after an empty one (${counts(s)})`);
+  await drag(rect(s, 'project', 'blog'), s.rail[s.rail.length - 1], 'end');
+  s = await drawn();
+  check(counts(s) === 'notes:2 api:1 blog:0', `an empty project dropped past the end is last (${counts(s)})`);
+  await drag(rect(s, 'project', 'notes'), s.rail[s.rail.length - 1], 'end');
+  s = await drawn();
+  check(counts(s) === 'api:1 blog:0 notes:2', `and one dropped there after it is after it (${counts(s)})`);
+
+  // A tab dropped on an empty project is its first terminal, and the project stays where it is.
+  await send({ cmd: 'project', op: 'select', index: 2 });
+  s = await drawn();
+  await drag(s.tabRects[1], rect(s, 'project', 'blog'), 'into');
+  s = await drawn();
+  check(counts(s) === 'api:1 blog:1 notes:1', `a tab dropped on an empty project joins it (${counts(s)})`);
+
+  // Into a section by its header, with the section as it moves, and out of it by its menu.
+  await send({ cmd: 'project', op: 'close_terminals', index: 1 });
+  await send({ cmd: 'prompt', answer: 'Close' });
+  await send({ cmd: 'project', op: 'new_section', index: 0 });
+  for (let i = 0; i < 5 && (await state()).renaming !== 'section'; i++) await sleep(150);
+  await key('enter');
+  s = await drawn();
+  check(list(s) === '[New section: api] blog notes', `a section above an empty project (${list(s)})`);
+  await drag(rect(s, 'project', 'blog'), rect(s, 'section', 'New section'), 'into');
+  s = await drawn();
+  check(list(s) === '[New section: api blog] notes', `an empty project dropped on a section goes into it (${list(s)})`);
+  await drag(rect(s, 'section', 'New section'), rect(s, 'project', 'notes'), 'after');
+  s = await drawn();
+  check(list(s) === 'notes [New section: api blog]', `and moves with it (${list(s)})`);
+  await send({ cmd: 'project', op: 'to_section', index: 1, value: null });
+  s = await drawn();
+  check(list(s) === 'notes [New section: blog] api', `taken out of a section, a project goes after it (${list(s)})`);
+  await drag(rect(s, 'section', 'New section'), rect(s, 'project', 'notes'), 'before');
+  s = await drawn();
+  check(list(s) === '[New section: blog] notes api', `a section with only an empty project moves too (${list(s)})`);
 
   await send({ cmd: 'quit' });
   close();

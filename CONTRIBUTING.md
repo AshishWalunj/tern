@@ -128,6 +128,7 @@ node tests/bindings.mjs                      # Settings → Input bindings: choo
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
+node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)

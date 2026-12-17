@@ -1,7 +1,7 @@
 // Checks each project's own pane (its open files, side panel and Git panel) through the control socket
 // (TERN_TEST=1), in the cases that need a restart or a change of groups: every project's files and panel come
 // back after a restart; a state.json from before projects kept their own gives them to the project shown; a
-// window whose last terminal was closed keeps its file, with a terminal opened in it again and over a restart;
+// window whose last terminal was closed keeps its project and file, with a terminal opened again and over a restart;
 // and a terminal made a project, projects emptied into the terminals in no group, a terminal leaving a project
 // that lives on, and a project closed with an unsaved file.
 // Build first: cargo build --features test-support   Usage: node tests/panes.mjs [binary]
@@ -103,8 +103,8 @@ try {
     await t.quit();
   }
 
-  // A window whose last terminal was closed keeps its open file: when a terminal is opened in it again, though
-  // that one starts another project, and over a restart.
+  // A window whose last terminal was closed keeps its project and open file: when a terminal is opened in it
+  // again, and over a restart, which starts no terminal by itself.
   {
     const ud = setup('bare', { folder: A, activeTerminalId: 'a', terminals: [{ id: 'a', cwd: A, group: 'gA' }], groups: [{ id: 'gA', name: 'A' }] });
     let t = await launch(ud);
@@ -118,13 +118,13 @@ try {
     s = await t.waitFor((s) => s.terminals.length === 1 && s.terminals[0].active);
     await sleep(300);
     s = await t.state();
-    check(s.terminals[0].group === null && JSON.stringify(s.tabs) === '["a.md"]' && s.panes === 1, `and when a terminal is opened again (${JSON.stringify(s.tabs)} ${s.panes} panes)`);
+    check(s.terminals[0].group === 'gA' && JSON.stringify(s.tabs) === '["a.md"]' && s.panes === 1, `and when a terminal is opened again (${JSON.stringify(s.tabs)} ${s.panes} panes)`);
     await t.send({ cmd: 'action', name: 'close_terminal' });
     await t.waitFor((s) => s.terminals.length === 0);
     await t.quit();
     t = await launch(ud);
-    s = await t.waitFor((s) => s.terminals.length === 1 && s.tabs.length > 0, 5000);
-    check(JSON.stringify(s?.tabs) === '["a.md"]', `and after a restart (${JSON.stringify(s?.tabs)})`);
+    s = await t.waitFor((s) => s.tabs.length > 0, 5000);
+    check(JSON.stringify(s?.tabs) === '["a.md"]' && s.terminals.length === 0, `and after a restart (${JSON.stringify(s?.tabs)}, ${s?.terminals.length} terminals)`);
     await t.quit();
   }
 
@@ -175,7 +175,8 @@ try {
     await t.send({ cmd: 'editor_set', text: 'edited, not saved\n' });
     s = await t.state();
     check(s.activeDirty && s.tabs.length === 2, 'an edit in it is unsaved');
-    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.send({ cmd: 'project', op: 'close', index: s.projects.findIndex((p) => p.active) });
+    await t.send({ cmd: 'prompt', answer: 'Close' });
     s = await t.waitFor((s) => !s.terminals.some((x) => x.id === 'b') && s.tabs.length > 0);
     check(s.tabs.length === 1 && s.activeDirty && s.activeText === 'edited, not saved\n', `a closed project's unsaved file moves to the one shown, the saved one closes (${JSON.stringify(s.tabs)} dirty ${s.activeDirty})`);
     await t.quit();

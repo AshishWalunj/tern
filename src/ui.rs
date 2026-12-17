@@ -96,6 +96,19 @@ pub fn panel_header(title: impl IntoElement, actions: impl IntoElement) -> Div {
         .child(actions)
 }
 
+/// Tern's mark: its name in the terminal's font and a cursor, `size` high. The name takes the text
+/// colour around it.
+pub fn wordmark(size: f32, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .font_family(cx.global::<crate::settings::Settings>().mono_family.clone())
+        .text_size(px(size))
+        .font_weight(FontWeight::BOLD)
+        .child("tern")
+        .child(div().w(px(size * 0.565)).h(px(size * 0.913)).ml(px(size * 0.065)).bg(c(theme::AMBER)))
+}
+
 /// A bordered button with a text label.
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()

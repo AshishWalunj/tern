@@ -48,15 +48,7 @@ impl Render for WelcomeView {
 
         let rows = recent.iter().map(|w| {
             let is_open = open_ids.contains(&w.id);
-            let mut folders: Vec<_> = vec![];
-            for t in &w.terminals {
-                if !folders.contains(&t.project) {
-                    folders.push(t.project.clone());
-                }
-            }
-            if folders.is_empty() && !w.folder.as_os_str().is_empty() {
-                folders.push(w.folder.clone());
-            }
+            let folders = w.folders();
             let count = match w.terminals.len() {
                 0 => "no terminals open".to_string(),
                 1 => "1 terminal".to_string(),
@@ -160,16 +152,7 @@ impl Render for WelcomeView {
                         .mt(px(48.))
                         .px(px(32.))
                         .pb(px(56.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .font_family(cx.global::<crate::settings::Settings>().mono_family.clone())
-                                .text_size(px(46.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("tern")
-                                .child(div().w(px(26.)).h(px(42.)).ml(px(3.)).bg(c(theme::AMBER))),
-                        )
+                        .child(ui::wordmark(46., cx))
                         .child(
                             div()
                                 .mt(px(14.))

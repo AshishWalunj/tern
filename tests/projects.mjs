@@ -244,10 +244,13 @@ try {
   check(JSON.stringify(saved.projects?.g1) === JSON.stringify({ openFiles: [readme], activeFile: readme, panel: 'files' }) && saved.projects?.[blogId]?.panel === 'git',
     `each project's files and panel are saved with it (${JSON.stringify(saved.projects)})`);
 
-  // Closing a project's last terminal closes its files, except one with unsaved changes: it moves to the
-  // project shown next.
+  // Closing a project's last terminal keeps it, with its files. Closing the project closes them, except one with
+  // unsaved changes: it moves to the project shown next.
   await send({ cmd: 'editor_set', text: '# post\n\nnot saved yet\n' });
   await send({ cmd: 'action', name: 'close_terminal' });
+  s = await waitFor((s) => s.projects.find((p) => p.name === 'blog')?.count === 0);
+  check(projects(s).endsWith('blog:0*') && JSON.stringify(s.tabs) === '["post.md"]' && s.activeDirty, `with its last terminal closed a project stays, with its files (${projects(s)}, ${JSON.stringify(s.tabs)})`);
+  await send({ cmd: 'project', op: 'close', index: s.projects.findIndex((p) => p.name === 'blog') });
   s = await waitFor((s) => s.projects.length === 2 && s.tabs.includes('post.md'));
   check(JSON.stringify(s.tabs) === '["README.md","post.md"]' && s.panes === 2, `the unsaved file moves to the project shown (${projects(s)}, ${JSON.stringify(s.tabs)}, ${s.panes} panes)`);
 

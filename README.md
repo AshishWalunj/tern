@@ -70,8 +70,9 @@ their history. How both comparisons were measured, and how to run them yourself,
   follows `cd`; its project, and the branch shown, stay the ones it was opened in. ⌘N adds a folder as a project,
   ⌘T adds a tab to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs.
   Right-click a project (or its **⋯**) to rename or colour it, copy its folder's path, add a terminal to it, file it
-  under a section, or close its terminals. **Settings** (⌘, or the gear under the list) hides the lines you don't
-  need, down to names only.
+  under a section, or close its terminals. A project stays in the list when its last terminal closes, with its files
+  and panel as they were and **New terminal** where the terminal was; **Close project** in the same menu takes it out.
+  **Settings** (⌘, or the gear under the list) hides the lines you don't need, down to names only.
 - **Projects on the left or on top.** Choose **On top** (**Settings → Projects**, or **View → Show projects**) and
   the projects move to a bar across the window under the title bar, above the tabs, the panels and the editor.
   Everything works there as in the list: sections, renaming, colours, the menus and dragging.

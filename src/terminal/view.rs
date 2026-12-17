@@ -293,6 +293,12 @@ impl TerminalView {
         self.project_root.clone().unwrap_or_else(|| self.project_dir.clone())
     }
 
+    /// The repository the terminal was opened in. None outside one, before it has been looked up, and
+    /// while the folder it was opened in is missing and its shell started in another.
+    pub fn repository(&self) -> Option<PathBuf> {
+        self.project_root.clone().filter(|_| self.project_dir == self.state.project)
+    }
+
     pub fn display_name(&self) -> String {
         self.state.title.clone().unwrap_or_else(|| paths::file_name(&self.root()))
     }
