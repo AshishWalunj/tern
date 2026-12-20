@@ -1,5 +1,7 @@
 //! Small building blocks shared by the views.
 
+use std::ops::Range;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -222,6 +224,100 @@ impl Render for DragLabel {
     }
 }
 
+/// Rows of one height, of which only those on screen are built: with a row for each of 6,000 changed
+/// files, every frame the window drew took over 60 ms, and a terminal draws one for each line it
+/// prints (issue #88). `uniform_list` does this for a list that scrolls by itself. This one is as tall
+/// as all its rows and scrolls with what is around it (a header above it, other repositories' blocks),
+/// and builds the rows the scrolling element around it shows.
+pub struct Rows {
+    id: ElementId,
+    count: usize,
+    row_height: f32,
+    render: RenderRows,
+}
+
+type RenderRows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
+
+/// `count` rows, each `row_height` high. `render` builds the rows of a range, one element for each.
+/// A row is laid out on its own, so it sets its own width (`w_full`) to be as wide as the list.
+pub fn rows(
+    id: impl Into<ElementId>,
+    count: usize,
+    row_height: f32,
+    render: impl Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+) -> Rows {
+    Rows { id: id.into(), count, row_height, render: Box::new(render) }
+}
+
+/// Which of `count` rows, each `row_height` high and stacked down from `top`, show between `from` and `to`.
+fn rows_between(count: usize, row_height: f32, top: f32, from: f32, to: f32) -> Range<usize> {
+    if row_height <= 0. || to <= from {
+        return 0..0;
+    }
+    // A negative number becomes 0 as a usize: rows that start below `from`.
+    let first = (((from - top) / row_height).floor() as usize).min(count);
+    let last = (((to - top) / row_height).ceil() as usize).min(count);
+    first..last.max(first)
+}
+
+impl Element for Rows {
+    type RequestLayoutState = ();
+    /// The rows built for this frame.
+    type PrepaintState = Vec<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = px(self.row_height * self.count as f32).into();
+        style.flex_shrink = 0.;
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        // What the scrolling element around the rows shows of the window.
+        let shown = window.content_mask().bounds;
+        let range = rows_between(self.count, self.row_height, bounds.top().into(), shown.top().into(), shown.bottom().into());
+        let mut rows = (self.render)(range.clone(), window, cx);
+        let space = size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::Definite(px(self.row_height)));
+        for (row, ix) in rows.iter_mut().zip(range) {
+            row.layout_as_root(space, window, cx);
+            row.prepaint_at(point(bounds.left(), bounds.top() + px(self.row_height * ix as f32)), window, cx);
+        }
+        rows
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        rows: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for row in rows {
+            row.paint(window, cx);
+        }
+    }
+}
+
 /// Up to two letters for a project's square in the collapsed list: the first letters of its first two
 /// words ("demo-app" → "DA"), or the first two of a one-word name ("tern" → "Te").
 pub fn initials(name: &str) -> String {
@@ -243,7 +339,24 @@ pub fn name_color(name: &str) -> theme::Token {
 
 #[cfg(test)]
 mod tests {
-    use super::{initials, name_color};
+    use super::{initials, name_color, rows_between};
+
+    #[test]
+    fn only_the_rows_on_screen() {
+        // 1,000 rows of 26, from 100 down; the area around them shows 100 to 400.
+        assert_eq!(rows_between(1000, 26., 100., 100., 400.), 0..12, "a row cut by the lower edge counts");
+        // Scrolled 2,600 up: the rows start above the area.
+        assert_eq!(rows_between(1000, 26., -2500., 100., 400.), 100..112);
+        assert_eq!(rows_between(1000, 26., -2513., 100., 400.), 100..113, "and one cut by the upper edge");
+        // A header above the rows takes part of the area.
+        assert_eq!(rows_between(1000, 26., 130., 100., 400.), 0..11);
+        assert_eq!(rows_between(5, 26., 100., 100., 400.), 0..5, "no more rows than there are");
+        // Scrolled past, not reached yet, or nothing shown at all.
+        assert_eq!(rows_between(5, 26., -1000., 100., 400.), 5..5);
+        assert_eq!(rows_between(1000, 26., 900., 100., 400.), 0..0);
+        assert_eq!(rows_between(1000, 26., 100., 300., 300.), 0..0);
+        assert_eq!(rows_between(1000, 0., 100., 100., 400.), 0..0);
+    }
 
     #[test]
     fn initials_for_squares() {

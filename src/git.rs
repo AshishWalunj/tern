@@ -175,9 +175,23 @@ pub fn head(dir: &Path) -> (Option<PathBuf>, Option<String>) {
     }
 }
 
+/// The repository's branch and changed files. The files come in path order (git lists new files
+/// after the others): the Git panel shows them so, and a folder's files are one run of them.
 pub fn status(root: &Path) -> Option<Status> {
     let out = git(root).args(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).output().ok()?;
-    out.status.success().then(|| parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root))
+    out.status.success().then(|| {
+        let mut status = parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root);
+        status.files.sort_by(|a, b| a.path.cmp(&b.path));
+        status
+    })
+}
+
+/// The files in a folder (`dir`, without a slash at its end), of files in path order.
+pub fn files_in<'a>(files: &'a [FileStatus], dir: &str) -> &'a [FileStatus] {
+    let prefix = format!("{dir}/");
+    let from = files.partition_point(|f| f.path.as_str() < prefix.as_str());
+    let inside = &files[from..];
+    &inside[..inside.partition_point(|f| f.path.starts_with(&prefix))]
 }
 
 /// Which two versions of a file a diff compares.
@@ -804,6 +818,20 @@ mod tests {
     }
 
     #[test]
+    fn a_folders_files_are_one_run_of_the_sorted_ones() {
+        let file = |p: &str| FileStatus { path: p.into(), orig_path: None, index: Code::Unchanged, worktree: Code::Modified, kind: Kind::Tracked };
+        // In path order: "src-old" and "src.rs" sort around "src/", and aren't in it.
+        let files: Vec<FileStatus> =
+            ["README.md", "src-old/a.rs", "src.rs", "src/a.rs", "src/ui/b.rs", "src/ui/c.rs", "src/z.rs", "srcs/a.rs", "tests/t.mjs"].map(file).into();
+        assert!(files.is_sorted_by(|a, b| a.path <= b.path));
+        let names = |dir: &str| files_in(&files, dir).iter().map(|f| f.path.as_str()).collect::<Vec<_>>();
+        assert_eq!(names("src"), vec!["src/a.rs", "src/ui/b.rs", "src/ui/c.rs", "src/z.rs"]);
+        assert_eq!(names("src/ui"), vec!["src/ui/b.rs", "src/ui/c.rs"]);
+        assert_eq!(names("tests"), vec!["tests/t.mjs"]);
+        assert!(names("docs").is_empty() && names("zzz").is_empty() && names("src/u").is_empty());
+    }
+
+    #[test]
     fn parses_log_records_and_labels() {
         let out = "a1\x1fb1 c1\x1frefs/remotes/origin/main, refs/remotes/origin/dev, HEAD -> refs/heads/main, refs/heads/feature/login, refs/remotes/origin/HEAD, tag: refs/tags/v1\x1fAda\x1f1700000000\x1fMerge feature\x1e\nb1\x1f\x1f\x1fBo\x1f1690000000\x1fFirst\x1e\n";
         let log = parse_log(out);
@@ -967,7 +995,10 @@ mod tests {
         write(&dir, "src/added.txt", "x\n");
         sh(&dir, &["add", "src/added.txt"]);
         write(&dir, "top.txt", "t2\n");
-        let inside: Vec<FileStatus> = status(&dir).unwrap().files.into_iter().filter(|f| f.path.starts_with("src/")).collect();
+        let all = status(&dir).unwrap().files;
+        let paths: Vec<&str> = all.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/a.txt", "src/added.txt", "src/deep/b.txt", "src/deep/new.txt", "top.txt"], "in path order, the new file among the others");
+        let inside = files_in(&all, "src").to_vec();
         assert_eq!(inside.len(), 4);
         discard_many(&dir, &inside, true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("src/a.txt")).unwrap(), "a\n");
