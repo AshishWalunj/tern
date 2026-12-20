@@ -295,6 +295,18 @@ Scope rule: few features. A new feature has to serve one of the four above.
     apps running): startup 0.61–1.70 s before and 0.61–1.29 s after; idle 80 MB before and 81 MB after, 0–0.1% CPU in
     both; every project open 99–104 MB before and 83–99 MB after; settled 117–125 MB before and 120–124 MB after; the
     burst took 0.57–0.94 s before and 0.91–0.95 s after. Release binary 50 KB bigger.
+37. **Enter takes a suggestion** (2026-12-20, issue #71). Reported: with the list of folders open after `cd doc`,
+    people press Enter, not Tab, so the command ran as typed and failed. Enter now types the highlighted entry and
+    runs nothing; the next Enter runs the command. After `cd`, `pushd` and `rmdir` the first folder is highlighted as
+    soon as the list opens, unless what is typed already is a folder's whole name. After other commands none is
+    until ↓ picks one, so Enter still runs `cargo test` beside a `tests` folder and `git add .` beside `.git`. Tab
+    types the highlighted entry, or the first. The list's last line says which keys pick an entry ("Enter or Tab to
+    pick", or "↓ or Tab to pick"), and while the scrollback is shown, which hides the list, its keys go to the shell.
+    Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, three alternating runs of `main` and this
+    change, while other builds and tests ran on the machine): startup 0.42–1.09 s before and 0.36–1.07 s after; idle
+    80 MB in both once settled and 0–0.3% CPU in both (single readings of up to 179 MB put one run's median at 144 MB
+    in each build); every project open 98–103 MB before and 86–108 MB after; settled 111–117 MB before and 102–117 MB
+    after; the burst took 0.91–1.04 s before and 0.49–1.03 s after. Release binary 17 KB bigger.
 
 ## Decisions and why
 
@@ -356,7 +368,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Tab is bound to nothing (`NoAction`) in the `Terminal` key context | gpui-component's root binds Tab to "focus the next control", and GPUI runs key bindings before a view's key handler. A binding in the deeper `Terminal` context outranks it, so Tab reaches the shell. |
 | Path suggestions read the command line from the screen, from where typing began to the cursor | Tern can't see the shell's line editor. Recording keystrokes would go wrong with history recall, Ctrl+W and the shell's own completion; the screen is always right. The start is taken at the first key typed after Enter, only when no program is in the foreground and the screen is not a full-screen program's. |
 | Suggestions list only folders after `cd`, `pushd` and `rmdir`; other commands get files and folders, once a character is typed | `cd ` alone lists every folder, but a bare space after other commands (`git commit `) would pop a list every time. Flags, variables, globs and open quotes get no list. |
-| The list takes Tab, ↑/↓ and Escape only while it is open; Enter always runs the command | When the list is closed, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. |
+| The list takes Enter, Tab, ↑/↓ and Escape only while it is shown; Enter types the highlighted entry and runs the command when none is highlighted | Issue #71 (until then Enter always ran the command, and people who never press Tab ran `cd doc` as typed). When the list is closed, or hidden behind the scrollback, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. Tab types an entry as before, the first when none is highlighted, so which key does it was not made a setting. |
+| An entry is highlighted before ↑ or ↓ is pressed only after `cd`, `pushd` and `rmdir`, and only while what is typed is not a folder's whole name | There the word has to be a folder that exists, so Enter changes only a command that would have failed. After other commands the word may not be a path (`cargo test` beside `tests/`, `git add .` beside `.git/`) or may be a new name (`mv a notes` beside `notes.txt`, where the next Enter would overwrite a file), so ↓ has to pick an entry first. `cd src` typed in full (in any case, the same folder on a Mac's disk), `cd .` and `cd ` alone highlight nothing: Enter runs them. A folder typed by Enter lists its own folders with none highlighted, so the next Enter runs the command. The list's last line says which keys pick, so it shows whether Enter will. |
 | A folder is read once per command line, and only when a word names it | No watcher and no timer: work happens only on a keystroke at the prompt, so idle and output-heavy terminals cost the same as before. |
 | Terminals as a list or as tabs is a setting (`terminalList.layout`), the list by default | Both ways of working stay available, and nothing changes for anyone who doesn't switch. Asked whether "side by side" meant split panes or tabs, the user chose tabs on top. |
 | A project is a group; the terminals in no group form one more project, named after the folder of the terminal it shows | No new saved data: the tabs layout reuses the groups already in `state.json`, so switching layouts changes only the setting, and a project made in one layout is a group in the other. That project has the same right-click menu as the others; renaming or colouring it first makes its terminals a group, since only a group keeps a name and colour. (It first shipped without a menu, and right-clicking it did nothing.) |

@@ -42,6 +42,21 @@ impl Word {
     fn worth_listing(&self) -> bool {
         !self.dir.is_empty() || !self.prefix.is_empty() || self.folders_only()
     }
+
+    /// The entry of `items` (what `matching` gave for this word) that is highlighted before the
+    /// user picks one, and that Enter then types instead of running the command. Only where that
+    /// can't change a command that was right as typed: the word must name a folder that is there
+    /// (after `cd`) and names none yet. After other commands it may not be a path at all
+    /// (`cargo test` beside a `tests` folder) or be a new name (`mv a notes` beside `notes.txt`).
+    pub fn first_choice(&self, items: &[Entry]) -> Option<usize> {
+        if !self.folders_only() || items.is_empty() || matches!(self.prefix.as_str(), "" | "." | "..") {
+            return None;
+        }
+        // Any case: that is the same folder on a Mac's disk, and `matching` lists it for that reason.
+        let lower = self.prefix.to_lowercase();
+        let typed_in_full = items.iter().any(|e| e.name.to_lowercase() == lower);
+        (!typed_in_full).then_some(0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -355,6 +370,26 @@ mod tests {
         assert_eq!(names("cat "), Vec::<String>::new(), "nothing typed yet");
         assert_eq!(names("cat README.md"), Vec::<String>::new(), "already typed in full");
         assert_eq!(names("cat r"), ["README.md"], "any case");
+    }
+
+    fn first(line: &str) -> Option<String> {
+        let word = parse(line).unwrap();
+        let items = matching(&entries(), &word);
+        word.first_choice(&items).map(|i| items[i].name.clone())
+    }
+
+    #[test]
+    fn highlights_a_folder_only_where_enter_can_take_it() {
+        assert_eq!(first("cd s"), Some("src".into()), "after cd, what is typed has to become a folder");
+        assert_eq!(first("cd sc"), Some("Scripts".into()), "any case");
+        assert_eq!(first("cd src"), None, "typed in full: Enter runs it");
+        assert_eq!(first("cd scripts"), None, "in full, in another case");
+        assert_eq!(first("cd "), None, "nothing typed: Enter runs cd alone");
+        assert_eq!(first("cd ."), None, "the folder you are in");
+        assert_eq!(first("cd .g"), Some(".git".into()));
+        assert_eq!(first("cat s"), None, "after other commands the word may not be a path");
+        assert_eq!(first("cat src/s"), None);
+        assert_eq!(parse("cd x").unwrap().first_choice(&[]), None);
     }
 
     #[test]

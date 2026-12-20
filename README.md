@@ -103,8 +103,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   reopen Tern; older workspaces are a click away in **File → Open recent**.
 - **Tab completion and path suggestions.** Tab completes as your shell does. While you type an argument at the
   prompt, a list under it shows the files and folders that match, read from that folder; after `cd`, `pushd` and
-  `rmdir` it lists only folders. ↑/↓ pick an entry, Tab types it (a folder's own entries are listed next), Escape
-  closes the list. Programs you run (vim, Claude Code, ssh) get every key untouched.
+  `rmdir` it lists only folders. ↑/↓ highlight an entry, Enter or Tab types it (a folder's own entries are listed
+  next), Escape closes the list. After `cd` the first folder is highlighted as you type: `cd doc`, Enter, Enter takes
+  you into `documents`. After other commands no entry is highlighted until you press ↓, and Enter runs the command
+  as before, so `cargo test` still runs beside a `tests` folder. Programs you run (vim, Claude Code, ssh) get every
+  key untouched.
 - **Paths and links you can click.** Hold ⌘ over any output, Claude Code's and Codex's included, and the link under
   the pointer is underlined. ⌘-click `src/app.ts:12:5` to open the file at that line, a folder to show it in Files,
   or a web link to open it in the browser. Paths are looked for in the terminal's folder, then in the project's;
@@ -294,7 +297,7 @@ without warnings.
 | ⌘P | Go to a file or a terminal by name |
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
-| Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |
+| Enter or Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry (Tab: the first, when none is), move, close |
 | ⌃⌘S | Collapse the project list on the left to squares, or expand it |
 | ⌘B | Files |
 | ⇧⌘G | Git |

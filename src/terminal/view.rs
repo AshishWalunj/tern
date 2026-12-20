@@ -35,6 +35,8 @@ const PAD_X: f32 = 14.;
 const PAD_Y: f32 = 10.;
 /// Rows the suggestion list shows at once.
 const SUGGEST_ROWS: usize = 8;
+/// Wide enough for the line under the entries, which says what Enter does and how many more there are.
+const SUGGEST_MIN_WIDTH: f32 = 240.;
 /// How often a selection dragged past the top or bottom scrolls further.
 const AUTOSCROLL_EVERY: Duration = Duration::from_millis(50);
 /// How long a ⌘-click waits for the disk: longer than one that was asleep takes to start.
@@ -75,11 +77,14 @@ struct Prompt {
     folder: Option<(PathBuf, Rc<Vec<Entry>>)>,
 }
 
-/// The entries that match the word being typed.
+/// The entries that match the word being typed. There is always at least one.
 struct Suggest {
     word: Word,
     items: Vec<Entry>,
-    selected: usize,
+    /// The highlighted entry, which Enter types. With none, Enter is the shell's and runs the command.
+    selected: Option<usize>,
+    /// ↑ or ↓ put the highlight there, so it stays on that entry while the entry still matches.
+    picked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -344,7 +349,7 @@ impl TerminalView {
     /// The suggestion list's entries and the highlighted one (for tests).
     pub fn suggestions(&self) -> (Vec<String>, Option<usize>) {
         match &self.suggest {
-            Some(s) => (s.items.iter().map(|e| e.name.clone()).collect(), Some(s.selected)),
+            Some(s) => (s.items.iter().map(|e| e.name.clone()).collect(), s.selected),
             None => (vec![], None),
         }
     }
@@ -607,21 +612,30 @@ impl TerminalView {
             let items = complete::matching(&entries, &word);
             (!items.is_empty()).then_some((word, items))
         });
-        // Keep the highlighted entry while it still matches.
-        let previous = self.suggest.take().map(|s| s.items[s.selected].name.clone());
+        // An entry the user picked stays highlighted while it still matches. Otherwise the highlight
+        // is worked out again, as what was typed may by now be a folder's whole name.
+        let picked = self.suggest.take().filter(|s| s.picked).and_then(|s| Some(s.items.get(s.selected?)?.name.clone()));
         self.suggest = found.map(|(word, items)| {
-            let selected = previous.and_then(|p| items.iter().position(|e| e.name == p)).unwrap_or(0);
-            Suggest { word, items, selected }
+            let kept = picked.and_then(|p| items.iter().position(|e| e.name == p));
+            let selected = kept.or_else(|| word.first_choice(&items));
+            Suggest { word, items, selected, picked: kept.is_some() }
         });
     }
 
-    /// Tab, ↑, ↓ and Escape work the suggestion list while it is open. True when the key was used.
+    /// Enter, Tab, ↑, ↓ and Escape work the suggestion list while it is shown. True when the key
+    /// was used.
     fn suggestion_key(&mut self, key: &str, m: Mods, cx: &mut Context<Self>) -> bool {
-        if m.cmd || m.ctrl || m.alt || m.shift {
+        if m.cmd || m.ctrl || m.alt || m.shift || self.scrolled_back() {
             return false;
         }
+        let selected = self.suggest.as_ref().and_then(|s| s.selected);
         match key {
-            "tab" => self.accept_suggestion(None, cx),
+            // Enter types only an entry that is highlighted: with none, it runs the command.
+            "enter" => match selected {
+                Some(ix) => self.accept_suggestion(ix, cx),
+                None => return false,
+            },
+            "tab" => self.accept_suggestion(selected.unwrap_or(0), cx),
             "down" => self.move_suggestion(1, cx),
             "up" => self.move_suggestion(-1, cx),
             "escape" => {
@@ -633,18 +647,26 @@ impl TerminalView {
         true
     }
 
+    /// The scrollback is shown, so the list is not drawn and its keys are the shell's.
+    fn scrolled_back(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.term.lock().grid().display_offset() != 0)
+    }
+
     fn move_suggestion(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(s) = self.suggest.as_mut() {
-            s.selected = (s.selected as isize + by).rem_euclid(s.items.len() as isize) as usize;
+            // With nothing highlighted, ↓ starts at the first entry and ↑ at the last.
+            let from = s.selected.map_or(if by > 0 { -1 } else { 0 }, |i| i as isize);
+            s.selected = Some((from + by).rem_euclid(s.items.len() as isize) as usize);
+            s.picked = true;
             cx.notify();
         }
     }
 
-    /// Types the rest of an entry's name (the highlighted one when `ix` is None). A folder ends in a
-    /// slash, so its own entries are suggested next.
-    fn accept_suggestion(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+    /// Types the rest of an entry's name. A folder ends in a slash, so its own entries are suggested
+    /// next, with none highlighted: Enter then runs the command.
+    fn accept_suggestion(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(s) = self.suggest.take() else { return };
-        let Some(entry) = s.items.get(ix.unwrap_or(s.selected)) else { return };
+        let Some(entry) = s.items.get(ix) else { return };
         if let Some(session) = &self.session {
             session.term.lock().scroll_display(Scroll::Bottom);
         }
@@ -668,13 +690,14 @@ impl TerminalView {
         };
         let (cell_w, line_h) = (f32::from(l.cell_w), f32::from(l.line_h));
         let shown = sug.items.len().min(SUGGEST_ROWS);
-        let first = sug.selected.saturating_sub(SUGGEST_ROWS - 1);
+        let first = sug.selected.unwrap_or(0).saturating_sub(SUGGEST_ROWS - 1);
         let more = sug.items.len() - shown;
         let item_h = line_h + 4.;
-        let height = (shown + (more > 0) as usize) as f32 * item_h + 10.;
+        // The entries, and a last line that says what Enter does now.
+        let height = (shown + 1) as f32 * item_h + 10.;
         let longest = sug.items[first..first + shown].iter().map(|e| e.name.chars().count() + e.dir as usize).max().unwrap_or(0);
         let area_w = cols as f32 * cell_w;
-        let width = ((longest + 2) as f32 * cell_w + 44.).clamp(area_w.min(200.), area_w.min(520.));
+        let width = ((longest + 2) as f32 * cell_w + 44.).clamp(area_w.min(SUGGEST_MIN_WIDTH), area_w.min(520.));
         let word_col = col.saturating_sub(sug.word.typed.chars().count());
         let left = PAD_X + (word_col as f32 * cell_w).min(area_w - width).max(0.);
         let below = PAD_Y + (row + 1) as f32 * line_h + 2.;
@@ -683,7 +706,7 @@ impl TerminalView {
 
         let items = sug.items[first..first + shown].iter().enumerate().map(|(i, e)| {
             let ix = first + i;
-            let selected = ix == sug.selected;
+            let selected = sug.selected == Some(ix);
             let label = if e.dir { format!("{}/", e.name) } else { e.name.clone() };
             let color = if selected { theme::TEXT_STRONG } else { theme::TEXT_SOFT };
             div()
@@ -701,7 +724,7 @@ impl TerminalView {
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.accept_suggestion(Some(ix), cx);
+                        this.accept_suggestion(ix, cx);
                     }),
                 )
                 .child(ui::icon(if e.dir { "icons/folder.svg" } else { "icons/file.svg" }, 13.))
@@ -723,9 +746,18 @@ impl TerminalView {
             .font_family(family)
             .text_size(px(font_size))
             .children(items)
-            .when(more > 0, |d| {
-                d.child(div().h(px(item_h)).px(px(12.)).flex().items_center().text_size(px(11.5)).text_color(c(theme::FAINT)).child(format!("{more} more")))
-            });
+            .child(
+                div()
+                    .h(px(item_h))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_size(px(11.5))
+                    .text_color(c(theme::FAINT))
+                    .child(div().flex_none().child(if sug.selected.is_some() { "Enter or Tab to pick" } else { "↓ or Tab to pick" }))
+                    .when(more > 0, |d| d.child(div().flex_1().min_w_0().truncate().text_right().child(format!("{more} more")))),
+            );
         Some(list.into_any_element())
     }
 
