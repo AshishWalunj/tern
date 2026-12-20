@@ -177,8 +177,19 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Pull and push** beside the branch at the top of the panel: **↓ 2** pulls the two commits waiting on the remote,
   **↑ 1** pushes the one made here. The numbers are checked against the remote when you press **Refresh** and when
   you switch branches, in Tern or in a terminal; Tern never fetches on its own while idle. A branch with no remote
-  branch yet gets only **↑**, which publishes it. When a pull stops on conflicts, or both sides have changed, the
-  panel says what to do next. A long branch name is cut short, with the whole name in its tooltip.
+  branch yet gets only **↑**, which publishes it. A long branch name is cut short, with the whole name in its
+  tooltip. A pull or push that fails says why in a sentence, with what git printed one click away: a push the remote
+  rejects because it has commits you don't offers **Pull now**, and a sign-in or a network that failed is called
+  that, never a conflict. Nothing is ever forced.
+- **Conflicts**: when a merge, rebase, cherry-pick or pull stops, the panel says what is under way, marks the files
+  in conflict with **!** and offers **View conflicts**. A file's conflicts open in a tab with both versions labelled
+  (**Current change** and **Incoming change**, with a line on which branch or commit each one is, since a rebase
+  swaps them). **Accept Current**, **Accept Incoming** or **Accept Both** for each, with **Undo**, then **Save**
+  writes your choices to the file, a few at a time if you like. A file one side deleted, or one that isn't text,
+  says what happened and offers the ways out (**Keep file**, **Delete file**, **Use current file**, **Use incoming
+  file**). Looking changes nothing: a file is staged only by **Mark as resolved** or its **+**, which asks first if
+  conflict markers are left, and **Stage all** and **Commit all** leave conflicted files alone. With nothing left
+  to resolve, **Finish merge** (or **Continue rebase**) goes on; **Abort** asks, then puts the branch back.
 - **Live**: changes an agent, a build or a git command in a terminal makes show up within a second in the list,
   in open diffs and in the file browser, with no refresh. Paths .gitignore leaves out (such as `target/` or
   `node_modules/`) are skipped, so a build costs nothing.

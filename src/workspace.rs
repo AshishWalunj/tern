@@ -553,7 +553,7 @@ impl WorkspaceView {
     }
 
     fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<Repos>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
-        let (ed, ex) = (editor.downgrade(), explorer.downgrade());
+        let (ed, ex, repos) = (editor.downgrade(), explorer.downgrade(), git.downgrade());
         vec![
             cx.subscribe(explorer, |this, _, e: &ExplorerEvent, cx| match e {
                 ExplorerEvent::PreviewFile(p, line) => this.preview_file(p.clone(), line.map(|l| (l, 1)), cx),
@@ -570,6 +570,10 @@ impl WorkspaceView {
                         let _ = ed.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
                     }
                     GitPanelEvent::OpenFile(p) => this.open_file(p.clone(), None, cx),
+                    GitPanelEvent::OpenConflict { root, file } => {
+                        let (root, file) = (root.clone(), file.clone());
+                        let _ = ed.update(cx, |ed, cx| ed.open_conflict(root, file, cx));
+                    }
                     GitPanelEvent::Count(n) if shown => {
                         this.git_count = *n;
                         cx.notify();
@@ -579,6 +583,9 @@ impl WorkspaceView {
                         this.branch.update(cx, |b, cx| b.set_label(label, cx));
                     }
                     GitPanelEvent::Count(_) | GitPanelEvent::Head(_) | GitPanelEvent::ShowAlone => {}
+                    GitPanelEvent::Changed => {
+                        let _ = ed.update(cx, |ed, cx| ed.refresh_diffs(cx));
+                    }
                     GitPanelEvent::OpenCommitDiff { root, commit, file } => {
                         let (root, commit, file) = (root.clone(), commit.clone(), file.clone());
                         let _ = ed.update(cx, |ed, cx| ed.open_commit_diff(root, &commit, file, cx));
@@ -613,6 +620,10 @@ impl WorkspaceView {
                 }
                 EditorEvent::Problem(text) => this.show_notice(text.clone(), true, cx),
                 EditorEvent::Note(text) => this.show_notice(text.clone(), false, cx),
+                // Without waiting for the watcher, which a folder reached through a link may not have.
+                EditorEvent::GitChanged(root) => {
+                    let _ = repos.update(cx, |g, cx| g.refresh_in(root, true, cx));
+                }
                 EditorEvent::ShowInFiles(p) => {
                     let p = p.clone();
                     this.later(cx, move |this, window, cx| {
@@ -2396,6 +2407,7 @@ impl WorkspaceView {
         // Set apart: the macro takes no more keys than it has above.
         state["emptyScreen"] = self.empty_text(cx).into();
         state["definition"] = ed.test_definition();
+        state["conflict"] = ed.test_conflict(cx).unwrap_or_default();
         state
     }
 
@@ -2559,12 +2571,23 @@ impl WorkspaceView {
                     None => DiffBase::All,
                 };
                 match self.pane.git.read(cx).find(name, cx) {
+                    // As a click on its row: a file in conflict shows its conflicts.
+                    Some((root, file)) if file.kind == crate::git::Kind::Conflict && req["staged"].is_null() => {
+                        self.pane.editor.update(cx, |ed, cx| ed.open_conflict(root, file.path, cx));
+                        ok
+                    }
                     Some((root, file)) => {
                         self.pane.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
                         ok
                     }
                     None => serde_json::json!({"error": "no such changed file"}),
                 }
+            }
+            "conflict" => {
+                // The open conflict tab: see EditorArea::test_conflict_op.
+                let op = req["op"].as_str().unwrap_or("").to_string();
+                let done = self.pane.editor.update(cx, |ed, cx| ed.test_conflict_op(&op, req, window, cx));
+                serde_json::json!({"ok": done})
             }
             "git" => {
                 // The Git panel: see Repos::test_op and GitPanel::test_op. In a workspace, "repo" is a

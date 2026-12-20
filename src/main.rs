@@ -8,6 +8,7 @@ mod bindings;
 mod bindings_page;
 mod branches;
 mod browser;
+mod conflict;
 mod control;
 mod definition;
 mod editor;

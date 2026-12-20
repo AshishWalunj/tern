@@ -329,6 +329,29 @@ Scope rule: few features. A new feature has to serve one of the four above.
     change, in turns): idle 80 MB and 0–0.4% CPU before, 80–96 MB and 0–0.1% after; every project open 99–104 MB and
     75–102 MB; four hidden projects printing 0.3–0.6% and 0.4–0.6%; the burst 0.54–1.01 s and 0.50–0.97 s of CPU;
     settled 112–117 MB and 108–114 MB. Release binary 259 KB bigger.
+39. **Conflicts, and pulls and pushes that say what went wrong** (2026-12-20, issue #76). Reported: a file in conflict
+    opened as plain text, so nothing showed which lines disagreed or whose they were; a file one side had deleted
+    opened as an empty new file; and a pull or push that failed showed git's words in red with nothing to do next.
+    gpui-component's diff view already reads conflict markers (`DiffFile::parse_conflicts`) and offers Accept Current,
+    Incoming or Both with Undo; Tern never called it. A conflicted file now opens in a conflict tab (`src/conflict.rs`,
+    `Body::Conflict` in `editor.rs`): its conflicts with both versions labelled, under a line on which branch or
+    commit each side is. Choices stay in the tab until **Save** writes them, a few at a time if wanted; the file is
+    staged only by **Mark as resolved**. A file a side deleted, one only a side has under that name, and one that is
+    not text say so and offer **Keep file**, **Delete file**, **Use current file** or **Use incoming file**. The Git
+    panel reads what is under way (a merge, rebase, cherry-pick or revert) from git's own files with each status, and
+    shows it over the changes with **View conflicts**, then **Finish merge** or **Continue rebase**, and **Abort**
+    (which asks). `git.rs` sorts a failed commit, pull or push by what git printed (`Failure`, `Why`): conflicts, a
+    step not finished, a remote that is ahead (**Pull now**), branches that both changed, uncommitted changes in the
+    way, a sign-in, a network; anything else stays in git's words. Tern's sentence comes with git's output to unfold.
+    Along the way: **Commit all** used to run `git add -A` over conflicted files and commit their markers, and
+    **Revert** failed on a conflicted file its own side had deleted. Measured with `tests/bench-projects.mjs` on an
+    M4 Pro (release builds, five runs of `main` and seven of this change, the first five of each taken in turns; the
+    benchmark has no conflict, so it measures that nothing else changed): startup 0.35–0.89 s before and 0.35–1.13 s
+    after; idle 61–81 MB before, and after 57–96 MB in six runs and 158 MB in one, over the 140 MB budget (its
+    readings were 158 MB for six seconds after launch, then 80: the wait of entry 34, which any build has); idle CPU
+    0–0.4% and 0–0.3%; every project open 57–119 MB and 57–112 MB; four hidden projects printing 0.3–0.6% and
+    0.4–0.7%; the burst 0.96–1.12 s of CPU and 0.45–1.09 s; settled 89–121 MB and 89–119 MB. Release binary 150 KB
+    larger, stripped as a release is.
 
 ## Decisions and why
 
@@ -404,6 +427,14 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Commit & Push pushes to the upstream, or to `origin` (and sets it as the upstream) when there is none; git never waits for input | A push that needs a password fails with git's message instead of hanging the panel (`GIT_TERMINAL_PROMPT=0`). If the commit works and the push fails, the message box is cleared and the push error shown. |
 | Revert asks first; reverting a new or added file deletes it | It can't be undone. `git restore --source=HEAD --staged --worktree` (no overlay) also removes an added file and puts a rename back. |
 | A file watcher (FSEvents through `notify`, which gpui-component already builds) drives git refreshes, not only finished commands | Agents edit files while their command is still running, so "after a command finishes" never came and the panel needed the refresh button. Ignored paths are dropped on the watcher's thread (the root .gitignore, .git/info/exclude and the global excludes); inside .git only the index, HEAD and refs count. A burst is read once after 200 ms, then at most once per 800 ms more. |
+| A conflict tab keeps your choices until Save, and Save never stages | Issue #76 asks that looking at a conflict change nothing. A choice written at once could not be undone (the other side's lines would be gone from the file), so the tab holds choices as unsaved work: a dot on the tab, ⌘S, a question on closing. A conflict with no choice keeps its markers when the others are saved. Save reads the file again first and writes nothing if another program changed it meanwhile. Staging is its own step, as in git: the file can be built or read before it is marked as resolved. |
+| The two sides are "current" and "incoming", with a sentence on which branch or commit each is | git's "ours" and "theirs" swap in a rebase: the branch replayed onto is "ours" and your own commit is "theirs". The conflict tab and the panel say "Current change is origin/main with your commits replayed so far. Incoming change is your own commit 1a2b3c4", from what git keeps while it is stopped (`Stopped` in `git.rs`). |
+| What is under way is read from git's own files (`MERGE_HEAD`, `rebase-merge/`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) with each status | A few looks at the disk and no extra git on every refresh; only a rebase asks git one thing, the name of the branch it replays onto. `REBASE_HEAD` alone proves nothing: git 2.54 leaves it behind after a rebase. A `.git` file (a linked worktree) is followed to its folder. |
+| Stage all, a folder's +, and Commit leave conflicted files out; a file's own + asks while conflict markers are left in it | **Commit all** ran `git add -A` first, which marked every conflict as resolved and committed the markers. A conflict is resolved one file at a time, by the person. Commit now says how many files are left instead. |
+| A failed pull or push is sorted by what git printed, and anything Tern doesn't recognize stays in git's words | Issue #76: a rejected push is not a conflict, and neither is a password or a network. git runs with `LC_ALL=C`, so its messages are the English ones matched in `git::failure`. A push rejected while a merge of the remote's commits is under way says to finish the merge, not to pull again. Tern's sentence keeps git's whole output, hints included, behind **Show git's output**. Nothing is retried, forced or stashed. |
+| Continue and Abort are in the panel; skipping a commit and starting a file's conflict over are not | Finishing is the one thing left once every conflict is resolved, and giving up is the way out of a pull that went wrong; both name the step under way, and Abort asks first. `git rebase --skip` and `git checkout -m` are rarer and easy to get wrong from a button: the terminal is beside the panel. Continuing keeps git's message (`GIT_EDITOR=true`), since no editor can open from the panel. |
+| A conflicted file's letter is `!` in orange, not `U` in the accent | In other editors `U` is a new file, and the pull message already said "marked !". The accent takes a project's colour, which may be the green of an added file. |
+| The Git panel tells the editor when it changed the repository | Open diffs and conflicts followed only the watcher, which waits out a burst and then refreshes at most once a second: after **Abort** the panel was right at once and the open conflict a second or two late. |
 | Open diffs are read again on each change and redrawn only when the diff changed | Remaking the diff view loses its scroll position, so an unchanged diff is left alone. A diff with nothing left says so. |
 | The file browser, Git panel and branch button stay on the project a terminal was opened in; `cd` moves only the shell | Asked for (2026-12-05): they used to follow the shell, so `cd ..` or `cd` into another repository swapped both panels. Each terminal now saves its `project` folder in `state.json` (older files use its folder). The panels show that folder's repository, looked up when the terminal starts and again after each command. A terminal opened from a project (⌘T, a project's "New terminal", the file browser's terminal button) starts in the current folder but stays in that project. **Open terminal in folder…** and a new project start a new one. A terminal's name in the list follows its project; a tab's name follows its shell. Memory and CPU measured the same before and after. |
 | The branch shown in the terminal list is the project's, not that of the folder the shell is in | Asked for (2026-12-05), right after the panels stopped following `cd`: the branch label still did. The lookup after each command now asks git about the project folder (one `git rev-parse`, as before), so `git switch` in the terminal still updates the label and `cd` no longer does. |
@@ -574,6 +605,8 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
 - Go to definition into Rust's standard library, Go's module cache and Python's own library: they are outside the
   project and its lock files, and may not be on the Mac as source. A crate cargo downloaded and a package in
   `node_modules` or the project's `.venv` are followed into.
+- Editing a conflict's lines in its tab, and a three-way merge editor: **Open file** edits the file with its
+  markers, and the tab reads it again (issue #76 asked for the conflicts shown and resolved, not for an editor).
 - The rest of what Warp does: only the four features above were wanted.
 
 ## Still open

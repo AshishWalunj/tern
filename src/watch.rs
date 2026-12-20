@@ -99,7 +99,7 @@ fn repo_ignore(root: &Path) -> Gitignore {
 /// change along with these, so they are left out.
 fn is_git_state(rel: &Path) -> bool {
     let s = rel.to_string_lossy();
-    matches!(s.as_ref(), "index" | "HEAD" | "packed-refs" | "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD")
+    matches!(s.as_ref(), "index" | "HEAD" | "packed-refs" | "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD")
         || (s.starts_with("refs/") && !s.ends_with(".lock"))
 }
 

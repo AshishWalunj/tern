@@ -39,7 +39,8 @@ impl Code {
             Code::Deleted => "D",
             Code::Renamed => "R",
             Code::Copied => "C",
-            Code::Conflict => "U",
+            // Not git's U: in other editors that letter means a new file.
+            Code::Conflict => "!",
             Code::Untracked => "N",
             Code::Unchanged => " ",
         }
@@ -72,6 +73,8 @@ pub struct FileStatus {
     /// Relative to the repository root, with forward slashes.
     pub path: String,
     pub orig_path: Option<String>,
+    /// For a conflict, what the current side did to the file, and `worktree` what the incoming
+    /// side did (see conflict.rs).
     pub index: Code,
     pub worktree: Code,
     pub kind: Kind,
@@ -87,6 +90,136 @@ pub struct Status {
     pub ahead: u32,
     pub behind: u32,
     pub files: Vec<FileStatus>,
+    /// A merge, rebase, cherry-pick or revert that stopped and waits to go on.
+    pub stopped: Option<Stopped>,
+}
+
+impl Status {
+    /// How many files have conflicts left to resolve.
+    pub fn conflicts(&self) -> usize {
+        self.files.iter().filter(|f| f.kind == Kind::Conflict).count()
+    }
+}
+
+/// What git does in several steps and can stop in the middle of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl Op {
+    pub fn noun(self) -> &'static str {
+        match self {
+            Op::Merge => "merge",
+            Op::Rebase => "rebase",
+            Op::CherryPick => "cherry-pick",
+            Op::Revert => "revert",
+        }
+    }
+
+    /// The button that goes on with it. A rebase or a cherry-pick of several commits may stop
+    /// again at the next one; a merge is one commit.
+    pub fn go_on(self) -> &'static str {
+        match self {
+            Op::Merge => "Finish merge",
+            Op::Rebase => "Continue rebase",
+            Op::CherryPick => "Continue cherry-pick",
+            Op::Revert => "Continue revert",
+        }
+    }
+}
+
+/// A commit by its short hash and subject.
+pub type Named = (String, String);
+
+/// A merge, rebase, cherry-pick or revert that stopped, usually on conflicts, and waits to be
+/// continued or aborted. Each carries what its conflicts' two sides are: a conflict's current
+/// side is what was checked out when the step began, its incoming side what the step brings in.
+/// In a rebase that is the other way round from a merge: the checked-out side is the branch
+/// replayed onto, and your own commit is the one coming in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stopped {
+    /// `from` ("feature", "origin/main") is being merged into the checked-out branch.
+    Merge {
+        into: Option<String>,
+        from: String,
+    },
+    /// `branch` is being replayed onto `onto`, and stopped at `commit`, the `step.0`th of `step.1`.
+    Rebase {
+        branch: Option<String>,
+        onto: String,
+        commit: Option<Named>,
+        step: Option<(u32, u32)>,
+    },
+    CherryPick {
+        onto: Option<String>,
+        commit: Named,
+    },
+    Revert {
+        on: Option<String>,
+        commit: Named,
+    },
+}
+
+impl Stopped {
+    pub fn op(&self) -> Op {
+        match self {
+            Stopped::Merge { .. } => Op::Merge,
+            Stopped::Rebase { .. } => Op::Rebase,
+            Stopped::CherryPick { .. } => Op::CherryPick,
+            Stopped::Revert { .. } => Op::Revert,
+        }
+    }
+
+    /// "Merging feature into main", "Rebasing topic onto origin/main (commit 2 of 5)".
+    pub fn headline(&self) -> String {
+        let here = |b: &Option<String>| b.clone().unwrap_or_else(|| "this commit".into());
+        match self {
+            Stopped::Merge { into, from } => format!("Merging {from} into {}", here(into)),
+            Stopped::Rebase { branch, onto, step, .. } => {
+                let which = step.map(|(at, of)| format!(" (commit {at} of {of})")).unwrap_or_default();
+                format!("Rebasing {} onto {onto}{which}", branch.clone().unwrap_or_else(|| "these commits".into()))
+            }
+            Stopped::CherryPick { onto, commit } => format!("Cherry-picking {} onto {}", commit.0, here(onto)),
+            Stopped::Revert { on, commit } => format!("Reverting {} on {}", commit.0, here(on)),
+        }
+    }
+
+    /// What a conflict's current and incoming sides are, to name them in a sentence ("deleted in
+    /// main, changed in feature").
+    pub fn sides(&self) -> (String, String) {
+        let here = |b: &Option<String>| b.clone().unwrap_or_else(|| "the checked-out commit".into());
+        match self {
+            Stopped::Merge { into, from } => (here(into), from.clone()),
+            Stopped::Rebase { onto, commit, .. } => (onto.clone(), commit.as_ref().map_or("your commit".into(), |c| format!("your commit {}", c.0))),
+            Stopped::CherryPick { onto, commit } => (here(onto), format!("commit {}", commit.0)),
+            Stopped::Revert { on, commit } => (here(on), format!("the revert of {}", commit.0)),
+        }
+    }
+
+    /// Which side is which, said in full for the conflict view.
+    pub fn explain(&self) -> String {
+        let here = |b: &Option<String>| b.clone().unwrap_or_else(|| "the checked-out commit".into());
+        let quoted = |c: &Named| if c.1.is_empty() { c.0.clone() } else { format!("{} “{}”", c.0, c.1) };
+        match self {
+            Stopped::Merge { into, from } => {
+                format!("Current change is {}, where you are. Incoming change is {from}, being merged in.", here(into))
+            }
+            Stopped::Rebase { onto, commit, .. } => format!(
+                "Current change is {onto} with your commits replayed so far. Incoming change is your own commit{}, being replayed.",
+                commit.as_ref().map(|c| format!(" {}", quoted(c))).unwrap_or_default()
+            ),
+            Stopped::CherryPick { onto, commit } => {
+                format!("Current change is {}, where you are. Incoming change is the picked commit {}.", here(onto), quoted(commit))
+            }
+            Stopped::Revert { on, commit } => {
+                format!("Current change is {}, where you are. Incoming change is what undoing commit {} leaves.", here(on), commit.0)
+            }
+        }
+    }
 }
 
 /// Parse `git status --porcelain=v2 --branch -z`. Records are NUL-separated; a rename or copy
@@ -179,11 +312,13 @@ pub fn head(dir: &Path) -> (Option<PathBuf>, Option<String>) {
 /// after the others): the Git panel shows them so, and a folder's files are one run of them.
 pub fn status(root: &Path) -> Option<Status> {
     let out = git(root).args(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).output().ok()?;
-    out.status.success().then(|| {
-        let mut status = parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root);
-        status.files.sort_by(|a, b| a.path.cmp(&b.path));
-        status
-    })
+    if !out.status.success() {
+        return None;
+    }
+    let mut s = parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root);
+    s.files.sort_by(|a, b| a.path.cmp(&b.path));
+    s.stopped = stopped(root, s.branch.as_deref(), s.upstream.as_deref());
+    Some(s)
 }
 
 /// The files in a folder (`dir`, without a slash at its end), of files in path order.
@@ -192,6 +327,89 @@ pub fn files_in<'a>(files: &'a [FileStatus], dir: &str) -> &'a [FileStatus] {
     let from = files.partition_point(|f| f.path.as_str() < prefix.as_str());
     let inside = &files[from..];
     &inside[..inside.partition_point(|f| f.path.starts_with(&prefix))]
+}
+
+/// The status of one file alone (with the branch, and what is under way), for an open conflict
+/// to read again without listing the whole repository.
+pub fn status_of(root: &Path, path: &str) -> Option<Status> {
+    let out = git(root).args(["--literal-pathspecs", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no", "--", path]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut s = parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root);
+    s.stopped = stopped(root, s.branch.as_deref(), s.upstream.as_deref());
+    Some(s)
+}
+
+/// Where git keeps a working tree's own state: `.git`, or the folder a `.git` file names (a
+/// linked worktree, a submodule).
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(dot).ok()?;
+    let named = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    Some(root.join(named))
+}
+
+fn short(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+/// The merge, rebase, cherry-pick or revert waiting in `root`, from the files git keeps while one
+/// is under way. Nothing under way costs a few looks at the disk and no git; only a rebase asks
+/// git one thing, the name of what it replays onto. `branch` and `upstream` are the checked-out
+/// branch's.
+pub fn stopped(root: &Path, branch: Option<&str>, upstream: Option<&str>) -> Option<Stopped> {
+    let dir = git_dir(root)?;
+    let line = |name: &str| {
+        let text = std::fs::read_to_string(dir.join(name)).ok()?;
+        text.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
+    };
+    let here = branch.map(String::from);
+    // rebase-apply is also where `git am` works, which is not a rebase.
+    for (sub, proof, at, of, sha) in [("rebase-merge", "onto", "msgnum", "end", "stopped-sha"), ("rebase-apply", "rebasing", "next", "last", "original-commit")]
+    {
+        if !dir.join(sub).join(proof).exists() {
+            continue;
+        }
+        let get = |name: &str| line(&format!("{sub}/{name}"));
+        let onto = get("onto").map(|sha| ref_at(root, &sha)).unwrap_or_else(|| "another commit".into());
+        let branch = get("head-name").and_then(|h| h.strip_prefix("refs/heads/").map(String::from));
+        let step = get(at).and_then(|n| n.parse().ok()).zip(get(of).and_then(|n| n.parse().ok()));
+        let commit = get(sha).map(|sha| (short(&sha), get("message").unwrap_or_default()));
+        return Some(Stopped::Rebase { branch, onto, commit, step });
+    }
+    if let Some(head) = line("MERGE_HEAD") {
+        let said = line("MERGE_MSG").unwrap_or_default();
+        return Some(Stopped::Merge { into: here, from: merged_name(&said, upstream).unwrap_or_else(|| short(&head)) });
+    }
+    if let Some(sha) = line("CHERRY_PICK_HEAD") {
+        return Some(Stopped::CherryPick { onto: here, commit: (short(&sha), line("MERGE_MSG").unwrap_or_default()) });
+    }
+    let sha = line("REVERT_HEAD")?;
+    Some(Stopped::Revert { on: here, commit: (short(&sha), String::new()) })
+}
+
+/// What a merge brings in, from the message git wrote for it: "Merge branch 'feature'" names it.
+/// "Merge branch 'main' of <address>" is a pull, whose `main` is the remote's: the upstream.
+fn merged_name(said: &str, upstream: Option<&str>) -> Option<String> {
+    let quoted = said.split('\'').nth(1).filter(|q| !q.is_empty())?;
+    Some(match upstream {
+        Some(up) if said.contains("' of ") => up.to_string(),
+        _ => quoted.to_string(),
+    })
+}
+
+/// A branch that points at `sha`, to call a commit by; its short hash when none does.
+fn ref_at(root: &Path, sha: &str) -> String {
+    let out = git(root).args(["for-each-ref", "--points-at", sha, "--format=%(refname)", "refs/remotes", "refs/heads"]).output().ok();
+    let names = out.filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    // A pull replays onto the remote branch, and the local branch of that name is the one being
+    // rebased: the remote's name is the one that says which side this is.
+    let name = |prefix: &str| names.lines().filter(|l| !l.ends_with("/HEAD")).find_map(|l| l.strip_prefix(prefix)).map(String::from);
+    name("refs/remotes/").or_else(|| name("refs/heads/")).unwrap_or_else(|| short(sha))
 }
 
 /// Which two versions of a file a diff compares.
@@ -237,24 +455,218 @@ pub fn diff(root: &Path, file: &FileStatus, base: DiffBase) -> Option<String> {
 /// index lock.
 static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A git command that changes the repository. It never asks for input (a push that needs a
-/// password fails instead of waiting for one). On failure, git's message.
-fn run(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, String> {
+/// What a git command that failed printed: `message` without git's hints, to show as it is, and
+/// `output` whole, to read for what went wrong and to show on request.
+struct Said {
+    message: String,
+    output: String,
+}
+
+/// A git command that changes the repository. It never asks for input: a push that needs a
+/// password fails instead of waiting for one, and a step that would open an editor for its
+/// message (continuing a rebase) keeps the message it has.
+fn run_whole(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, Said> {
     let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     let mut c = Command::new("git");
-    c.arg("-C").arg(root).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").args(args);
+    c.arg("-C").arg(root).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").args(args);
     if !paths.is_empty() {
         c.arg("--").args(paths);
     }
-    let out = c.output().map_err(|e| format!("Couldn't run git: {e}"))?;
+    let out = c.output().map_err(|e| Said { message: format!("Couldn't run git: {e}"), output: String::new() })?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.status.success() {
         return Ok(stdout);
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     // Hooks and "nothing to commit" write to stdout.
-    let lines: Vec<&str> = stderr.lines().chain(stdout.lines()).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("hint:")).collect();
-    Err(if lines.is_empty() { format!("git {} failed.", args.first().unwrap_or(&"")) } else { lines.join("\n") })
+    let all: Vec<&str> = stderr.lines().chain(stdout.lines()).map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = all.iter().map(|l| l.trim()).filter(|l| !l.starts_with("hint:")).collect();
+    let message = if lines.is_empty() { format!("git {} failed.", args.first().unwrap_or(&"")) } else { lines.join("\n") };
+    Err(Said { message, output: all.join("\n") })
+}
+
+/// As `run_whole`; on failure, git's message.
+fn run(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, String> {
+    run_whole(root, args, paths).map_err(|said| said.message)
+}
+
+/// What kind of trouble stopped a commit, pull or push: what the Git panel offers next goes by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// Files have conflicts to resolve: the step stopped on them, or they were there already.
+    Conflicts,
+    /// A merge, rebase, cherry-pick or revert is under way and has to be finished first.
+    Unfinished,
+    /// The remote branch has commits this one lacks: they have to be pulled in before a push.
+    RemoteAhead,
+    /// Both branches have new commits, and git is not set up to choose a merge or a rebase.
+    Diverged,
+    /// Uncommitted changes are in the way.
+    LocalChanges,
+    /// The remote turned the sign-in down, or asked for one git had no way to give.
+    SignIn,
+    /// The remote could not be reached.
+    Offline,
+    /// Anything else: git's own message says it.
+    Other,
+}
+
+/// Why a commit, pull or push did not go through. Nothing was forced, and nothing is lost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    pub why: Why,
+    /// What to tell the user, in a sentence or two.
+    pub text: String,
+    /// What git printed, when `text` is Tern's words rather than git's.
+    pub output: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Failure { why: Why::Other, text, output: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+/// What was being done when git failed.
+#[derive(Clone, Copy)]
+enum Did<'a> {
+    Commit,
+    /// From this upstream.
+    Pull(&'a str),
+    /// To this upstream; None when the branch has none yet.
+    Push(Option<&'a str>),
+    /// Going on with a merge, rebase, cherry-pick or revert.
+    GoOn(Op),
+}
+
+/// Trouble with the remote itself, from what git printed (in English: LC_ALL=C). Signing in is
+/// looked for first: a remote that turns a sign-in down often adds that it couldn't be read.
+fn remote_trouble(output: &str) -> Option<Why> {
+    let has = |words: &[&str]| words.iter().any(|w| output.contains(w));
+    if has(&[
+        "Authentication failed",
+        "could not read Username",
+        "could not read Password",
+        "terminal prompts disabled",
+        "Permission denied",
+        "Invalid username or password",
+        "returned error: 401",
+        "returned error: 403",
+        "Host key verification failed",
+    ]) {
+        return Some(Why::SignIn);
+    }
+    has(&[
+        "Could not resolve host",
+        "Could not resolve hostname",
+        "Failed to connect",
+        "Couldn't connect to server",
+        "Connection refused",
+        "Connection timed out",
+        "Operation timed out",
+        "Network is unreachable",
+        "No route to host",
+        "Connection reset",
+    ])
+    .then_some(Why::Offline)
+}
+
+/// A failure in words that say what happened and what to do next, with git's own output kept
+/// for whoever wants it. `unmerged` is how many files have conflicts now, and `stopped` what is
+/// under way, both read after the failure.
+fn failure(did: Did, said: Said, unmerged: usize, stopped: Option<Op>) -> Failure {
+    let out = said.output.as_str();
+    let has = |words: &[&str]| words.iter().any(|w| out.contains(w));
+    let files = format!("{unmerged} file{} {}", plural(unmerged), if unmerged == 1 { "has" } else { "have" });
+    let told = |why: Why, text: String| Failure { why, text, output: Some(said.output.clone()) };
+    // What was there before this step began: git refuses to start.
+    let blocked = |what: &str| match (unmerged > 0, stopped) {
+        (true, Some(op)) => told(Why::Conflicts, format!("Can't {what} yet: {files} conflicts left from the {}. Resolve them first.", op.noun())),
+        (true, None) => told(Why::Conflicts, format!("Can't {what} yet: {files} conflicts left. Resolve them first.")),
+        (false, Some(op)) => told(Why::Unfinished, format!("Can't {what} yet: the {} isn't finished. Finish it first.", op.noun())),
+        (false, None) => told(Why::Unfinished, format!("Can't {what} yet: git is in the middle of another step. Its output says which.")),
+    };
+    let remote = |what: &str| match remote_trouble(out) {
+        Some(Why::SignIn) => {
+            Some(told(Why::SignIn, format!("Couldn't {what}: the remote didn't accept the sign-in. Check your password, token or SSH key in a terminal.")))
+        }
+        Some(_) => Some(told(Why::Offline, format!("Couldn't {what}: the remote can't be reached. Check your connection and try again."))),
+        None => None,
+    };
+    match did {
+        Did::Commit if has(&["unmerged files", "unresolved conflict"]) => blocked("commit"),
+        Did::Commit => said.message.into(),
+        Did::Pull(up) => {
+            if has(&["CONFLICT ("]) && unmerged > 0 {
+                let next = match stopped {
+                    Some(Op::Rebase) => "continue the rebase",
+                    _ => "finish the merge",
+                };
+                return told(Why::Conflicts, format!("The pull from {up} stopped: {files} conflicts. Resolve them, then {next}."));
+            }
+            if unmerged > 0
+                || has(&["not concluded your merge", "unfinished merge", "rebase in progress", "cherry-pick is in progress", "revert is in progress"])
+            {
+                return blocked("pull");
+            }
+            if has(&["divergent", "reconcile", "Not possible to fast-forward"]) {
+                return told(
+                    Why::Diverged,
+                    format!(
+                        "Your branch and {up} have both changed. Run git pull --rebase or git pull --no-rebase in a terminal to choose how to combine them."
+                    ),
+                );
+            }
+            if has(&["would be overwritten", "You have unstaged changes", "contains uncommitted changes", "Please commit or stash"]) {
+                return told(
+                    Why::LocalChanges,
+                    format!("The pull from {up} would overwrite changes you haven't committed. Commit or revert them, then pull again."),
+                );
+            }
+            remote("pull").unwrap_or_else(|| said.message.into())
+        }
+        Did::Push(up) => {
+            let there = up.unwrap_or("the remote branch");
+            if has(&["[rejected]"]) && has(&["fetch first", "non-fast-forward"]) {
+                // Its commits are being merged in right now: pulling again is not what to do.
+                return if unmerged > 0 || stopped.is_some() {
+                    blocked("push")
+                } else {
+                    told(Why::RemoteAhead, format!("Push rejected: {there} has commits you don't have yet. Pull them in, then push again."))
+                };
+            }
+            if has(&["not currently on a branch"]) {
+                return if stopped.is_some() { blocked("push") } else { told(Why::Other, "Check out a branch to push.".into()) };
+            }
+            if has(&["[remote rejected]"]) {
+                return told(Why::Other, "The remote refused this push. Its reason is in git's output.".into());
+            }
+            remote("push").unwrap_or_else(|| said.message.into())
+        }
+        Did::GoOn(op) => {
+            let noun = op.noun();
+            if unmerged > 0 && has(&["CONFLICT ("]) {
+                return told(Why::Conflicts, format!("The {noun} stopped again: {files} conflicts. Resolve them, then continue."));
+            }
+            if unmerged > 0 || has(&["unmerged files", "needs merge", "unresolved conflict"]) {
+                return told(Why::Conflicts, format!("Can't go on with the {noun} yet: {files} conflicts left. Resolve and stage them first."));
+            }
+            said.message.into()
+        }
+    }
+}
+
+/// `failure`, reading from the repository what it needs to know.
+fn explain(root: &Path, did: Did, said: Said) -> Failure {
+    let unmerged = run(root, &["diff", "--name-only", "--diff-filter=U"], &[]).unwrap_or_default();
+    let unmerged = unmerged.lines().filter(|l| !l.trim().is_empty()).count();
+    failure(did, said, unmerged, stopped(root, None, None).map(|s| s.op()))
 }
 
 /// Repositories whose remote branches a fetch, pull or push is moving now. git refuses to move a
@@ -326,8 +738,18 @@ pub fn discard(root: &Path, file: &FileStatus, has_commits: bool) -> Result<(), 
         run(root, &["rm", "-q", "--cached", "-f"], &[file.path.as_str()])?;
         return delete();
     }
+    if only_incoming(file) {
+        return resolve_delete(root, &file.path);
+    }
     // Without --overlay, a path the last commit lacks is removed from the index and the disk.
     run(root, &["restore", "--source=HEAD", "--staged", "--worktree"], &paths_of(std::slice::from_ref(file))).map(drop)
+}
+
+/// A conflicted file the last commit doesn't have: its side of the merge deleted it, or only the
+/// incoming side has it under this name. Matching the last commit means deleting it, and git
+/// won't restore a path that way while it is unmerged.
+fn only_incoming(f: &FileStatus) -> bool {
+    f.kind == Kind::Conflict && (f.index == Code::Deleted || (f.index == Code::Conflict && f.worktree == Code::Added))
 }
 
 /// Throw away the changes to several files (a folder's) as `discard` does for one: one `git restore`
@@ -336,7 +758,7 @@ pub fn discard_many(root: &Path, files: &[FileStatus], has_commits: bool) -> Res
     if !has_commits {
         return files.iter().try_for_each(|f| discard(root, f, false));
     }
-    let (new, tracked): (Vec<FileStatus>, Vec<FileStatus>) = files.iter().cloned().partition(|f| f.kind == Kind::Untracked);
+    let (new, tracked): (Vec<FileStatus>, Vec<FileStatus>) = files.iter().cloned().partition(|f| f.kind == Kind::Untracked || only_incoming(f));
     if !tracked.is_empty() {
         run(root, &["restore", "--source=HEAD", "--staged", "--worktree"], &paths_of(&tracked))?;
     }
@@ -354,30 +776,11 @@ fn head_commit(root: &Path) -> Option<String> {
 
 /// Pull the checked-out branch from its upstream: fetch, then merge or rebase as the user's git is
 /// set up to. Returns what happened, such as "Pulled 2 commits from origin/main."
-pub fn pull(root: &Path) -> Result<String, String> {
+pub fn pull(root: &Path) -> Result<String, Failure> {
     let up = upstream(root).ok_or("This branch doesn't track a remote branch yet. Push it first, then you can pull.")?;
     let _turn = RemoteTurn::wait(root);
     let before = head_commit(root);
-    if let Err(e) = run(root, &["pull", "--no-edit"], &[]) {
-        let unmerged = run(root, &["diff", "--name-only", "--diff-filter=U"], &[]).unwrap_or_default();
-        let n = unmerged.lines().filter(|l| !l.trim().is_empty()).count();
-        if n > 0 {
-            // --git-path answers relative to the repository, or absolute in a worktree.
-            let rebasing =
-                ["rebase-merge", "rebase-apply"].iter().any(|d| run(root, &["rev-parse", "--git-path", d], &[]).is_ok_and(|p| root.join(p.trim()).exists()));
-            let finish = if rebasing { "git rebase --continue" } else { "git commit" };
-            return Err(format!(
-                "The pull from {up} stopped on conflicts in {n} file{} (marked ! in the list). Fix and stage them, then run {finish} in a terminal.",
-                plural(n)
-            ));
-        }
-        if e.contains("divergent") || e.contains("reconcile") || e.contains("Not possible to fast-forward") {
-            return Err(format!(
-                "Your branch and {up} have both changed. Run git pull --rebase or git pull --no-rebase in a terminal to choose how to combine them."
-            ));
-        }
-        return Err(e);
-    }
+    run_whole(root, &["pull", "--no-edit"], &[]).map_err(|said| explain(root, Did::Pull(&up), said))?;
     let after = head_commit(root);
     let n = match (&before, &after) {
         (Some(b), Some(a)) if a != b => run(root, &["rev-list", "--count", &format!("{b}..{a}")], &[]).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
@@ -392,12 +795,68 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// Commit what is staged; with `all`, stage every change first. Returns git's one-line summary.
-pub fn commit(root: &Path, message: &str, all: bool) -> Result<String, String> {
+pub fn commit(root: &Path, message: &str, all: bool) -> Result<String, Failure> {
     if all {
         stage_all(root)?;
     }
-    let out = run(root, &["commit", "-m", message], &[])?;
+    let out = run_whole(root, &["commit", "-m", message], &[]).map_err(|said| explain(root, Did::Commit, said))?;
     Ok(out.lines().next().unwrap_or("").trim().to_string())
+}
+
+/// Goes on with a merge, rebase, cherry-pick or revert once its conflicts are resolved and
+/// staged, keeping the message git wrote for it. A rebase may stop again at its next commit.
+pub fn go_on(root: &Path, op: Op) -> Result<String, Failure> {
+    let args: &[&str] = match op {
+        Op::Merge => &["commit", "--no-edit"],
+        Op::Rebase => &["rebase", "--continue"],
+        Op::CherryPick => &["cherry-pick", "--continue"],
+        Op::Revert => &["revert", "--continue"],
+    };
+    run_whole(root, args, &[]).map_err(|said| explain(root, Did::GoOn(op), said))?;
+    // More commits of a rebase or cherry-pick may be waiting to stop on.
+    let still = stopped(root, None, None).is_some_and(|s| s.op() == op);
+    Ok(if still { format!("The {} went on.", op.noun()) } else { format!("The {} is finished.", op.noun()) })
+}
+
+/// Gives a merge, rebase, cherry-pick or revert up: the branch and its files go back to how they
+/// were before it began, and what was resolved so far is lost.
+pub fn abort(root: &Path, op: Op) -> Result<String, String> {
+    let command = match op {
+        Op::Merge => "merge",
+        Op::Rebase => "rebase",
+        Op::CherryPick => "cherry-pick",
+        Op::Revert => "revert",
+    };
+    run(root, &[command, "--abort"], &[])?;
+    Ok(format!("The {} was aborted. Your branch is as it was before.", op.noun()))
+}
+
+/// Which version of a conflicted file to take whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Current,
+    Incoming,
+}
+
+/// Resolves a conflict by keeping the file as it is in the folder (`git add`).
+pub fn resolve_keep(root: &Path, path: &str) -> Result<(), String> {
+    run(root, &["--literal-pathspecs", "add"], &[path]).map(drop)
+}
+
+/// Resolves a conflict by deleting the file, in the folder too (`git rm`).
+pub fn resolve_delete(root: &Path, path: &str) -> Result<(), String> {
+    run(root, &["--literal-pathspecs", "rm", "-q", "-f"], &[path]).map(drop)
+}
+
+/// Resolves a conflict by taking one side's whole file, for a file with no text to pick lines
+/// from. The other side's version stays in the commit it came from.
+pub fn resolve_take(root: &Path, path: &str, side: Side) -> Result<(), String> {
+    let which = match side {
+        Side::Current => "--ours",
+        Side::Incoming => "--theirs",
+    };
+    run(root, &["--literal-pathspecs", "checkout", which], &[path])?;
+    resolve_keep(root, path)
 }
 
 /// Longest a fetch may take before it is stopped: the remote can't be reached for now. A pull or
@@ -461,13 +920,17 @@ pub fn fetch(root: &Path) -> Result<bool, String> {
 
 /// Push the checked-out branch. A branch without an upstream is pushed to `origin` (or the only
 /// remote) and set to track it. Returns where it went, such as `origin/main`.
-pub fn push(root: &Path) -> Result<String, String> {
+pub fn push(root: &Path) -> Result<String, Failure> {
     let _turn = RemoteTurn::wait(root);
     if let Some(up) = upstream(root) {
-        run(root, &["push", "-q"], &[])?;
+        run_whole(root, &["push", "-q"], &[]).map_err(|said| explain(root, Did::Push(Some(&up)), said))?;
         return Ok(up);
     }
-    let branch = run(root, &["symbolic-ref", "-q", "--short", "HEAD"], &[]).map_err(|_| "Check out a branch to push.".to_string())?;
+    // No branch is checked out in the middle of a rebase either: say that, rather than to check one out.
+    let branch = run_whole(root, &["symbolic-ref", "-q", "--short", "HEAD"], &[]).map_err(|_| {
+        let said = Said { message: "Check out a branch to push.".into(), output: "fatal: You are not currently on a branch.".into() };
+        explain(root, Did::Push(None), said)
+    })?;
     let branch = branch.trim();
     let remotes = run(root, &["remote"], &[])?;
     let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
@@ -475,7 +938,7 @@ pub fn push(root: &Path) -> Result<String, String> {
         Some(r) => *r,
         None => return Err("This repository has no remote to push to. Add one with: git remote add origin <url>".into()),
     };
-    run(root, &["push", "-q", "-u", remote, branch], &[])?;
+    run_whole(root, &["push", "-q", "-u", remote, branch], &[]).map_err(|said| explain(root, Did::Push(None), said))?;
     Ok(format!("{remote}/{branch}"))
 }
 
@@ -958,7 +1421,7 @@ mod tests {
         super::commit(&dir, "the rest", true).unwrap();
         assert!(status(&dir).unwrap().files.is_empty(), "committing all includes new files");
         assert!(super::commit(&dir, "nothing", true).is_err());
-        assert!(push(&dir).unwrap_err().contains("no remote"));
+        assert!(push(&dir).unwrap_err().text.contains("no remote"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1008,7 +1471,7 @@ mod tests {
         assert_eq!(left, vec!["top.txt"], "a change outside the folder is kept");
         sh(&dir, &["checkout", "-q", "--", "top.txt"]);
 
-        assert!(pull(&dir).unwrap_err().contains("doesn't track"), "a branch with no upstream can't pull");
+        assert!(pull(&dir).unwrap_err().text.contains("doesn't track"), "a branch with no upstream can't pull");
         sh(&base, &["clone", "-q", "--bare", dir.to_str().unwrap(), origin.to_str().unwrap()]);
         sh(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
         sh(&dir, &["fetch", "-q", "origin"]);
@@ -1033,12 +1496,14 @@ mod tests {
         sh(&dir, &["config", "pull.rebase", "false"]);
         sh(&dir, &["config", "pull.ff", "only"]);
         let err = pull(&dir).unwrap_err();
-        assert!(err.contains("have both changed"), "divergent branches: {err}");
+        assert!(err.why == Why::Diverged && err.text.contains("have both changed"), "divergent branches: {err:?}");
 
         // Allowed to merge, the same line changed on both sides conflicts.
         sh(&dir, &["config", "pull.ff", "true"]);
         let err = pull(&dir).unwrap_err();
-        assert!(err.contains("conflicts in 1 file") && err.contains("git commit"), "a conflict: {err}");
+        assert_eq!(err.why, Why::Conflicts, "a conflict: {err:?}");
+        assert_eq!(err.text, "The pull from origin/main stopped: 1 file has conflicts. Resolve them, then finish the merge.");
+        assert!(err.output.is_some_and(|o| o.contains("CONFLICT (content)")), "git's own words are kept");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1081,6 +1546,281 @@ mod tests {
         sh(&dir, &["remote", "set-url", "origin", base.join("gone.git").to_str().unwrap()]);
         let err = fetch(&dir).unwrap_err();
         assert!(err.contains("gone.git"), "an unreachable remote: {err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn said(output: &str) -> Said {
+        let message = output.lines().filter(|l| !l.starts_with("hint:")).collect::<Vec<_>>().join("\n");
+        Said { message, output: output.into() }
+    }
+
+    /// What git prints when a push or pull fails, sorted by what the user can do about it.
+    #[test]
+    fn sorts_failures_by_what_to_do_next() {
+        let rejected = " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'origin'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally.";
+        let f = failure(Did::Push(Some("origin/main")), said(rejected), 0, None);
+        assert_eq!(f.why, Why::RemoteAhead);
+        assert_eq!(f.text, "Push rejected: origin/main has commits you don't have yet. Pull them in, then push again.");
+        assert!(f.output.as_deref().is_some_and(|o| o.contains("hint: Updates were rejected")), "git's hints stay in its output");
+        let behind = " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs";
+        assert_eq!(failure(Did::Push(None), said(behind), 0, None).why, Why::RemoteAhead);
+        // The remote's commits are already being merged in: pulling again is not the way out.
+        let f = failure(Did::Push(Some("origin/main")), said(behind), 2, Some(Op::Merge));
+        assert_eq!((f.why, f.text.as_str()), (Why::Conflicts, "Can't push yet: 2 files have conflicts left from the merge. Resolve them first."));
+        let f = failure(Did::Push(Some("origin/main")), said(behind), 0, Some(Op::Merge));
+        assert_eq!((f.why, f.text.as_str()), (Why::Unfinished, "Can't push yet: the merge isn't finished. Finish it first."));
+        let f = failure(Did::Push(None), said("fatal: You are not currently on a branch."), 0, Some(Op::Rebase));
+        assert_eq!(f.text, "Can't push yet: the rebase isn't finished. Finish it first.");
+        let f = failure(Did::Push(None), said("fatal: You are not currently on a branch."), 0, None);
+        assert_eq!(f.text, "Check out a branch to push.");
+        let hook = " ! [remote rejected] main -> main (protected branch hook declined)\nerror: failed to push some refs";
+        assert_eq!(failure(Did::Push(None), said(hook), 0, None).why, Why::Other, "a rule on the remote is not a branch that is behind");
+
+        // Neither of these is a conflict, whatever the repository is in the middle of.
+        for (output, why) in [
+            ("remote: Invalid username or password.\nfatal: Authentication failed for 'https://example.com/r.git/'", Why::SignIn),
+            ("fatal: could not read Username for 'https://example.com': terminal prompts disabled", Why::SignIn),
+            ("git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.", Why::SignIn),
+            ("fatal: unable to access 'https://example.com/r.git/': Could not resolve host: example.com", Why::Offline),
+            ("ssh: connect to host example.com port 22: Operation timed out\nfatal: Could not read from remote repository.", Why::Offline),
+        ] {
+            assert_eq!(failure(Did::Push(Some("origin/main")), said(output), 0, None).why, why, "push: {output}");
+            assert_eq!(failure(Did::Pull("origin/main"), said(output), 0, None).why, why, "pull: {output}");
+        }
+        let f = failure(Did::Pull("origin/main"), said("fatal: unable to access 'https://x/': Could not resolve host: x"), 0, None);
+        assert_eq!(f.text, "Couldn't pull: the remote can't be reached. Check your connection and try again.");
+
+        let conflict = "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.";
+        let f = failure(Did::Pull("origin/main"), said(conflict), 3, Some(Op::Merge));
+        assert_eq!(
+            (f.why, f.text.as_str()),
+            (Why::Conflicts, "The pull from origin/main stopped: 3 files have conflicts. Resolve them, then finish the merge.")
+        );
+        let f = failure(Did::Pull("origin/main"), said(conflict), 1, Some(Op::Rebase));
+        assert_eq!(f.text, "The pull from origin/main stopped: 1 file has conflicts. Resolve them, then continue the rebase.");
+        let unmerged = "error: Pulling is not possible because you have unmerged files.\nfatal: Exiting because of an unresolved conflict.";
+        assert_eq!(
+            failure(Did::Pull("origin/main"), said(unmerged), 1, Some(Op::Merge)).text,
+            "Can't pull yet: 1 file has conflicts left from the merge. Resolve them first."
+        );
+        let waiting = "error: You have not concluded your merge (MERGE_HEAD exists).\nfatal: Exiting because of unfinished merge.";
+        assert_eq!(failure(Did::Pull("origin/main"), said(waiting), 0, Some(Op::Merge)).why, Why::Unfinished);
+        let dirty = "error: Your local changes to the following files would be overwritten by merge:\n\ta.txt\nPlease commit your changes or stash them before you merge.\nAborting";
+        assert_eq!(failure(Did::Pull("origin/main"), said(dirty), 0, None).why, Why::LocalChanges);
+        let f = failure(
+            Did::Commit,
+            said("error: Committing is not possible because you have unmerged files.\nfatal: Exiting because of an unresolved conflict."),
+            2,
+            None,
+        );
+        assert_eq!((f.why, f.text.as_str()), (Why::Conflicts, "Can't commit yet: 2 files have conflicts left. Resolve them first."));
+        // What Tern has no better words for is said in git's, with nothing to unfold.
+        let f = failure(Did::Commit, said("nothing to commit, working tree clean"), 0, None);
+        assert_eq!((f.why, f.text.as_str(), f.output), (Why::Other, "nothing to commit, working tree clean", None));
+    }
+
+    /// A scratch repository with `main` and `feature` changing the same line of a.txt, a file
+    /// each side deleted while the other changed it, and a binary file both changed.
+    fn diverged(name: &str) -> (PathBuf, impl Fn(&[&str]) -> bool) {
+        let dir = std::env::temp_dir().join(format!("tern-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.clone();
+        let sh = move |args: &[&str]| {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&at).args(["-c", "user.email=t@t", "-c", "user.name=T", "-c", "commit.gpgsign=false"]).args(args);
+            c.env("GIT_EDITOR", "true").output().unwrap().status.success()
+        };
+        let write = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).unwrap();
+        assert!(sh(&["init", "-q", "-b", "main"]));
+        for (key, value) in [("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")] {
+            assert!(sh(&["config", key, value]));
+        }
+        write("a.txt", b"one\ntwo\nthree\n");
+        write("ours-deleted.txt", b"keep\n");
+        write("theirs-deleted.txt", b"keep\n");
+        write("b.bin", b"\0\x01base");
+        assert!(sh(&["add", "."]) && sh(&["commit", "-q", "-m", "first"]));
+        assert!(sh(&["switch", "-q", "-c", "feature"]));
+        write("a.txt", b"one\ntwo THEIRS\nthree\n");
+        write("ours-deleted.txt", b"changed\n");
+        write("b.bin", b"\0\x02theirs");
+        assert!(sh(&["rm", "-q", "theirs-deleted.txt"]) && sh(&["commit", "-q", "-am", "Their change"]));
+        assert!(sh(&["switch", "-q", "main"]));
+        write("a.txt", b"one\ntwo OURS\nthree\n");
+        write("theirs-deleted.txt", b"changed\n");
+        write("b.bin", b"\0\x03ours");
+        assert!(sh(&["rm", "-q", "ours-deleted.txt"]) && sh(&["commit", "-q", "-am", "Our change"]));
+        (dir, sh)
+    }
+
+    /// A merge that stops on conflicts: what is under way, each file's kind, resolving them one
+    /// by one and finishing; and giving a merge up.
+    #[test]
+    fn a_merge_stops_and_is_resolved_or_aborted() {
+        let (dir, sh) = diverged("merge");
+        assert_eq!(status(&dir).unwrap().stopped, None, "nothing is under way before the merge");
+        assert!(!sh(&["merge", "feature"]), "the merge stops on conflicts");
+        let s = status(&dir).unwrap();
+        assert_eq!(s.stopped, Some(Stopped::Merge { into: Some("main".into()), from: "feature".into() }));
+        assert_eq!(s.stopped.as_ref().unwrap().headline(), "Merging feature into main");
+        assert_eq!(s.conflicts(), 4);
+        let codes: Vec<(&str, Code, Code)> = s.files.iter().map(|f| (f.path.as_str(), f.index, f.worktree)).collect();
+        assert!(codes.contains(&("a.txt", Code::Conflict, Code::Conflict)), "{codes:?}");
+        assert!(codes.contains(&("ours-deleted.txt", Code::Deleted, Code::Conflict)), "{codes:?}");
+        assert!(codes.contains(&("theirs-deleted.txt", Code::Conflict, Code::Deleted)), "{codes:?}");
+
+        // Nothing can be committed or finished over the conflicts.
+        let err = super::commit(&dir, "too early", false).unwrap_err();
+        assert_eq!(err.why, Why::Conflicts, "{err:?}");
+        let err = go_on(&dir, Op::Merge).unwrap_err();
+        assert!(err.why == Why::Conflicts && err.text.starts_with("Can't go on with the merge yet: 4 files have conflicts left"), "{err:?}");
+
+        // One file's status alone, as an open conflict reads it.
+        let one = status_of(&dir, "a.txt").unwrap();
+        assert_eq!(one.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
+        assert_eq!(one.stopped, s.stopped);
+
+        resolve_take(&dir, "b.bin", Side::Incoming).unwrap();
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"\0\x02theirs", "the incoming side's whole file");
+        resolve_keep(&dir, "ours-deleted.txt").unwrap();
+        assert!(dir.join("ours-deleted.txt").exists(), "kept, the file the current side deleted stays");
+        resolve_delete(&dir, "theirs-deleted.txt").unwrap();
+        assert!(!dir.join("theirs-deleted.txt").exists(), "deleted, the file the incoming side deleted goes");
+        std::fs::write(dir.join("a.txt"), "one\ntwo BOTH\nthree\n").unwrap();
+        assert_eq!(status(&dir).unwrap().conflicts(), 1, "editing the markers away does not resolve the file: staging does");
+        resolve_keep(&dir, "a.txt").unwrap();
+        let s = status(&dir).unwrap();
+        assert_eq!((s.conflicts(), s.stopped.is_some()), (0, true), "resolved, the merge still waits to be finished");
+        assert_eq!(status_of(&dir, "a.txt").unwrap().conflicts(), 0);
+        assert_eq!(go_on(&dir, Op::Merge).unwrap(), "The merge is finished.");
+        let s = status(&dir).unwrap();
+        assert!(s.stopped.is_none() && s.files.is_empty(), "{s:?}");
+        assert_eq!(log(&dir, 1)[0].subject, "Merge branch 'feature'", "the merge keeps git's message");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, sh) = diverged("abort");
+        let before = head_commit(&dir);
+        assert!(!sh(&["merge", "feature"]));
+        // Reverting a conflicted file takes the last commit's side: its version, or no file where
+        // that side deleted it (git won't restore such a path while it is unmerged).
+        let file = |p: &str| status(&dir).unwrap().files.into_iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} not changed"));
+        discard(&dir, &file("a.txt"), true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\ntwo OURS\nthree\n");
+        discard_many(&dir, &[file("ours-deleted.txt"), file("theirs-deleted.txt")], true).unwrap();
+        assert!(!dir.join("ours-deleted.txt").exists() && std::fs::read_to_string(dir.join("theirs-deleted.txt")).unwrap() == "changed\n");
+        assert_eq!(status(&dir).unwrap().conflicts(), 1, "only the binary file is left in conflict");
+        assert_eq!(abort(&dir, Op::Merge).unwrap(), "The merge was aborted. Your branch is as it was before.");
+        let s = status(&dir).unwrap();
+        assert!(s.stopped.is_none() && s.files.is_empty() && head_commit(&dir) == before, "{s:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\ntwo OURS\nthree\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rebase swaps the sides: what the branch is replayed onto is current, and the branch's own
+    /// commit comes in. A cherry-pick and a revert stop the same way.
+    #[test]
+    fn a_rebase_cherry_pick_and_revert_say_which_side_is_which() {
+        let (dir, sh) = diverged("rebase");
+        assert!(!sh(&["rebase", "feature"]), "the rebase stops on conflicts");
+        let s = status(&dir).unwrap();
+        let Some(Stopped::Rebase { branch, onto, commit, step }) = s.stopped.clone() else { panic!("not rebasing: {:?}", s.stopped) };
+        assert_eq!((branch.as_deref(), onto.as_str(), step), (Some("main"), "feature", Some((1, 1))));
+        assert_eq!(commit.as_ref().map(|c| c.1.as_str()), Some("Our change"));
+        let stopped = s.stopped.unwrap();
+        assert_eq!(stopped.headline(), "Rebasing main onto feature (commit 1 of 1)");
+        let (current, incoming) = stopped.sides();
+        assert!(current == "feature" && incoming.starts_with("your commit "), "{current} / {incoming}");
+        assert!(stopped.explain().starts_with("Current change is feature with your commits replayed so far. Incoming change is your own commit"));
+        assert!(s.branch.is_none() && s.detached, "a rebase works on a detached commit");
+        // The file holds the other branch's line first, as the current side.
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("<<<<<<< HEAD\ntwo THEIRS\n=======\ntwo OURS\n"));
+        let err = push(&dir).unwrap_err();
+        assert_eq!((err.why, err.text.as_str()), (Why::Conflicts, "Can't push yet: 4 files have conflicts left from the rebase. Resolve them first."));
+        for path in ["a.txt", "b.bin"] {
+            resolve_take(&dir, path, Side::Incoming).unwrap();
+        }
+        // The sides of a deleted file swap as well: here the branch replayed onto changed this one.
+        resolve_keep(&dir, "ours-deleted.txt").unwrap();
+        resolve_keep(&dir, "theirs-deleted.txt").unwrap();
+        assert_eq!(go_on(&dir, Op::Rebase).unwrap(), "The rebase is finished.");
+        let s = status(&dir).unwrap();
+        assert!(s.stopped.is_none() && s.branch.as_deref() == Some("main"), "{s:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\ntwo OURS\nthree\n", "the branch's own line was the incoming one");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, sh) = diverged("pick");
+        assert!(!sh(&["cherry-pick", "feature"]));
+        let stopped = status(&dir).unwrap().stopped.unwrap();
+        assert!(matches!(&stopped, Stopped::CherryPick { onto: Some(b), commit } if b == "main" && commit.1 == "Their change"), "{stopped:?}");
+        assert!(stopped.headline().starts_with("Cherry-picking ") && stopped.headline().ends_with(" onto main"));
+        abort(&dir, Op::CherryPick).unwrap();
+        assert_eq!(status(&dir).unwrap().stopped, None);
+
+        // Reverting the first commit's file after it changed: the revert stops too.
+        std::fs::write(dir.join("c.txt"), "c1\n").unwrap();
+        assert!(sh(&["add", "c.txt"]) && sh(&["commit", "-q", "-m", "Add c"]));
+        std::fs::write(dir.join("c.txt"), "c2\n").unwrap();
+        assert!(sh(&["commit", "-q", "-am", "Change c"]));
+        assert!(!sh(&["revert", "--no-edit", "HEAD~1"]));
+        let stopped = status(&dir).unwrap().stopped.unwrap();
+        assert_eq!(stopped.op(), Op::Revert);
+        assert!(stopped.headline().starts_with("Reverting ") && stopped.headline().ends_with(" on main"));
+        abort(&dir, Op::Revert).unwrap();
+        assert!(status(&dir).unwrap().stopped.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A push the remote rejects because it has commits this branch lacks says to pull, and the
+    /// pull that then conflicts is finished and pushed.
+    #[test]
+    fn a_rejected_push_is_pulled_resolved_and_pushed() {
+        let base = std::env::temp_dir().join(format!("tern-git-rejected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, other, origin) = (base.join("work"), base.join("other"), base.join("origin.git"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |at: &Path, args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=T"]).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.email", "t@t"), ("user.name", "T"), ("pull.rebase", "false"), ("commit.gpgsign", "false")] {
+            sh(&dir, &["config", key, value]);
+        }
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-q", "-m", "first"]);
+        sh(&base, &["clone", "-q", "--bare", dir.to_str().unwrap(), origin.to_str().unwrap()]);
+        sh(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        sh(&dir, &["fetch", "-q", "origin"]);
+        sh(&dir, &["branch", "-q", "-u", "origin/main"]);
+        sh(&base, &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        std::fs::write(other.join("a.txt"), "theirs\n").unwrap();
+        sh(&other, &["commit", "-q", "-am", "theirs"]);
+        sh(&other, &["push", "-q"]);
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+        sh(&dir, &["commit", "-q", "-am", "mine"]);
+
+        let err = push(&dir).unwrap_err();
+        assert_eq!(err.why, Why::RemoteAhead, "{err:?}");
+        assert_eq!(err.text, "Push rejected: origin/main has commits you don't have yet. Pull them in, then push again.");
+        assert!(err.output.is_some_and(|o| o.contains("[rejected]")));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "mine\n", "nothing was forced and nothing was lost");
+
+        assert_eq!(pull(&dir).unwrap_err().why, Why::Conflicts);
+        let s = status(&dir).unwrap();
+        assert_eq!(s.stopped, Some(Stopped::Merge { into: Some("main".into()), from: "origin/main".into() }), "a pull's merge is named after the upstream");
+        // Pushed now, the remote would still be ahead: finishing the merge comes first.
+        let err = push(&dir).unwrap_err();
+        assert_eq!((err.why, err.text.as_str()), (Why::Conflicts, "Can't push yet: 1 file has conflicts left from the merge. Resolve them first."));
+        let err = pull(&dir).unwrap_err();
+        assert_eq!(err.text, "Can't pull yet: 1 file has conflicts left from the merge. Resolve them first.");
+        std::fs::write(dir.join("a.txt"), "both\n").unwrap();
+        resolve_keep(&dir, "a.txt").unwrap();
+        assert_eq!(push(&dir).unwrap_err().why, Why::Unfinished, "resolved but not committed, the merge is not there to push");
+        go_on(&dir, Op::Merge).unwrap();
+        assert_eq!(push(&dir).unwrap(), "origin/main");
+        assert_eq!(status(&dir).unwrap().ahead, 0);
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -8,19 +8,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{self, DefinitionProvider, Editor, EditorState, InputEvent, InputHitArea, Position, Rope, RopeExt, ShowDocumentHandler};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::bindings::{self, Scope};
+use crate::conflict::{self, Choice};
 use crate::definition::{self, Found};
 use crate::explorer::{DraggedPath, copy_path};
-use crate::git::{DiffBase, FileStatus};
+use crate::git::{self, DiffBase, FileStatus};
 use crate::markdown::{Rendered, RenderedEvent, is_markdown};
 use crate::paths;
-use crate::theme::{self, c};
+use crate::theme::{self, c, ca};
 use crate::ui;
 
 const MAX_TEXT: u64 = 10 * 1024 * 1024;
@@ -36,6 +37,8 @@ pub enum EditorEvent {
     Note(String),
     /// A tab's menu asks for its file in the file browser.
     ShowInFiles(PathBuf),
+    /// A conflict tab's button staged or deleted a file in this repository: its Git panel reads it again.
+    GitChanged(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -68,6 +71,21 @@ enum Body {
         file: FileStatus,
         commit: Option<(String, String)>,
         patch: String,
+    },
+    /// A file git couldn't merge (see conflict.rs): its conflicts with a choice of what to keep of
+    /// each, or what to do about a file with no lines to choose between.
+    Conflict {
+        root: PathBuf,
+        /// The file's path in the repository.
+        file: String,
+        /// The file as last read, to tell when it changes.
+        read: conflict::Read,
+        /// The conflicts on display, while the file has markers.
+        view: Option<(Entity<DiffState>, Subscription)>,
+        /// How many conflicts have a choice that is not written to the file yet.
+        chosen: usize,
+        /// A button's git command is running.
+        busy: bool,
     },
 }
 
@@ -108,12 +126,19 @@ impl Tab {
         match &self.body {
             Body::Diff { commit: Some((hash, _)), .. } => format!("diff:{}:{}", hash, self.path.display()),
             Body::Diff { base, .. } => format!("diff:{:?}:{}", base, self.path.display()),
+            Body::Conflict { .. } => conflict_key(&self.path),
             _ => self.path.display().to_string(),
         }
     }
 
+    /// The tab shows the file itself, to read or edit: not what changed in it, nor its conflicts.
+    fn is_file(&self) -> bool {
+        !matches!(self.body, Body::Diff { .. } | Body::Conflict { .. })
+    }
+
+    /// Closing it would lose something: unsaved text, or choices not written to a conflicted file.
     fn is_dirty(&self) -> bool {
-        matches!(self.body, Body::Text { dirty: true, .. })
+        matches!(self.body, Body::Text { dirty: true, .. }) || matches!(self.body, Body::Conflict { chosen, .. } if chosen > 0)
     }
 
     /// Its text is not the saved one, even when no edit was reported: text still being composed (an
@@ -125,8 +150,12 @@ impl Tab {
     /// Whether the tab stands for a file whose path is of use: not an untitled one's, nor that of a
     /// deleted file a diff is about.
     fn has_path(&self) -> bool {
-        !self.untitled && (self.mtime.is_some() || !matches!(self.body, Body::Diff { .. }))
+        !self.untitled && (self.mtime.is_some() || self.is_file())
     }
+}
+
+fn conflict_key(path: &Path) -> String {
+    format!("conflict:{}", path.display())
 }
 
 pub struct EditorArea {
@@ -297,6 +326,24 @@ fn watch_links(view: &Entity<Rendered>, window: &Window, cx: &mut Context<Editor
     })
 }
 
+/// Count a conflict tab's choices as they are made, for its unsaved mark and its Save button.
+fn watch_choices(state: &Entity<DiffState>, cx: &mut Context<EditorArea>) -> Subscription {
+    cx.subscribe(state, |this, state, event: &DiffEvent, cx| {
+        if matches!(event, DiffEvent::ConflictResolved(..)) {
+            this.count_choices(&state, cx);
+        }
+    })
+}
+
+/// The view of a file's conflicts, while it has markers to show.
+fn conflict_view(file: &str, read: &conflict::Read, cx: &mut Context<EditorArea>) -> Option<(Entity<DiffState>, Subscription)> {
+    let conflict::State::Marked(text) = &read.state else { return None };
+    let parsed = conflict::parse(file, text).ok()?;
+    let state = cx.new(|cx| DiffState::new([parsed], cx));
+    let choices = watch_choices(&state, cx);
+    Some((state, choices))
+}
+
 /// A picture, by its name.
 pub fn is_image(path: &Path) -> bool {
     path.extension().is_some_and(|e| IMAGE_EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
@@ -410,11 +457,11 @@ impl EditorArea {
 
     /// The files to reopen next time: untitled ones are not on disk, so they are left out.
     pub fn open_files(&self) -> Vec<PathBuf> {
-        self.tabs.iter().filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone()).collect()
+        self.tabs.iter().filter(|t| t.is_file() && !t.untitled).map(|t| t.path.clone()).collect()
     }
 
     pub fn active_file(&self) -> Option<PathBuf> {
-        self.active.and_then(|i| self.tabs.get(i)).filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone())
+        self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.is_file() && !t.untitled).map(|t| t.path.clone())
     }
 
     pub fn preview_file(&self) -> Option<PathBuf> {
@@ -426,6 +473,7 @@ impl EditorArea {
             .iter()
             .map(|t| match &t.body {
                 Body::Diff { .. } => format!("diff:{}", paths::file_name(&t.path)),
+                Body::Conflict { .. } => format!("conflict:{}", paths::file_name(&t.path)),
                 _ => paths::file_name(&t.path),
             })
             .collect()
@@ -501,7 +549,7 @@ impl EditorArea {
     }
 
     fn open_tab(&mut self, path: PathBuf, preview: bool, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && !matches!(t.body, Body::Diff { .. })) {
+        let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && t.is_file()) {
             Some(ix) => {
                 self.tabs[ix].preview &= preview;
                 ix
@@ -613,7 +661,7 @@ impl EditorArea {
     /// closes. Unless `force`, it asks first when that one has unsaved changes.
     fn save_to(&mut self, ix: usize, path: PathBuf, close: bool, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) else { return false };
-        let other = self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. }));
+        let other = self.tabs.iter().position(|t| t.path == path && t.is_file());
         if !close && !force && other.is_some_and(|other| self.tabs[other].is_edited(cx)) {
             let message = format!("{} has unsaved changes in another tab.", paths::file_name(&path));
             let answer = window.prompt(PromptLevel::Warning, &message, Some("Replace the file and lose those changes?"), &["Replace", "Cancel"], cx);
@@ -692,6 +740,9 @@ impl EditorArea {
                     *links = watch_links(view, window, cx);
                 }
             }
+            if let Body::Conflict { view: Some((state, choices)), .. } = &mut tab.body {
+                *choices = watch_choices(state, cx);
+            }
             // Untitled files are numbered per editor: one arriving takes a number free here.
             if tab.untitled && self.tabs.iter().any(|t| t.path == tab.path) {
                 tab.path = self.untitled_name();
@@ -727,16 +778,32 @@ impl EditorArea {
                 _ => None,
             })
             .collect();
-        if jobs.is_empty() {
+        // Open conflicts follow along too: resolved by hand, staged, or their merge given up.
+        let conflicts: Vec<(TabId, PathBuf, String)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.body {
+                Body::Conflict { root, file, .. } => Some((t.id, root.clone(), file.clone())),
+                _ => None,
+            })
+            .collect();
+        if jobs.is_empty() && conflicts.is_empty() {
             return;
         }
         let task = cx.background_spawn(async move {
-            jobs.into_iter().map(|(key, root, file, base)| (key, crate::git::diff(&root, &file, base).unwrap_or_default())).collect::<Vec<_>>()
+            let patches = jobs.into_iter().map(|(key, root, file, base)| (key, crate::git::diff(&root, &file, base).unwrap_or_default())).collect::<Vec<_>>();
+            let reads = conflicts.into_iter().map(|(id, root, file)| (id, conflict::read(&root, &file))).collect::<Vec<_>>();
+            (patches, reads)
         });
         cx.spawn(async move |this, cx| {
-            let patches = task.await;
+            let (patches, reads) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let mut changed = false;
+                for (id, read) in reads {
+                    if let Some(ix) = this.place_of(id) {
+                        changed |= this.show_conflict(ix, read, cx);
+                    }
+                }
                 for (key, new) in patches {
                     let Some(tab) = this.tabs.iter_mut().find(|t| t.key() == key) else { continue };
                     if let Body::Diff { state, patch, .. } = &mut tab.body
@@ -797,6 +864,226 @@ impl EditorArea {
         };
         self.active = Some(ix);
         self.changed(cx);
+    }
+
+    // ---------- conflicts ----------
+
+    /// Show a file git couldn't merge: its conflicts with a choice for each, or what to do about a
+    /// file with no lines to choose between. Opening it changes nothing in the file or in git.
+    pub fn open_conflict(&mut self, root: PathBuf, file: String, cx: &mut Context<Self>) {
+        let path = root.join(&file);
+        let key = conflict_key(&path);
+        let read = conflict::read(&root, &file);
+        let ix = match self.tabs.iter().position(|t| t.key() == key) {
+            Some(ix) => {
+                // Choices made and not saved stay, while the file is as it was.
+                self.show_conflict(ix, read, cx);
+                ix
+            }
+            None => {
+                let view = conflict_view(&file, &read, cx);
+                let tab = Tab {
+                    id: TabId::new(),
+                    mtime: mtime(&path),
+                    path,
+                    untitled: false,
+                    preview: false,
+                    body: Body::Conflict { root, file, read, view, chosen: 0, busy: false },
+                    notice: None,
+                    dismissed: None,
+                    error: None,
+                };
+                let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.active = Some(ix);
+        self.changed(cx);
+    }
+
+    /// Put what was just read in a conflict tab; whether that changed what it shows. Its view is
+    /// made again only when the file changed: that loses the choices and where it was scrolled to.
+    fn show_conflict(&mut self, ix: usize, new: conflict::Read, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get_mut(ix) else { return false };
+        tab.mtime = mtime(&tab.path);
+        let Body::Conflict { file, read, view, chosen, .. } = &mut tab.body else { return false };
+        if *read == new {
+            return false;
+        }
+        if read.state != new.state {
+            *view = conflict_view(file, &new, cx);
+            *chosen = 0;
+            tab.error = None;
+        }
+        *read = new;
+        true
+    }
+
+    /// A choice was made or undone in `state`'s conflicts: count them again.
+    fn count_choices(&mut self, state: &Entity<DiffState>, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            if let Body::Conflict { file, view: Some((view, _)), chosen, .. } = &mut tab.body
+                && view == state
+            {
+                let view = view.read(cx);
+                let conflicts = view.files().first().map_or(0, |f| f.conflicts().len());
+                *chosen = (0..conflicts).filter(|ix| view.conflict_resolution(file, *ix).is_some()).count();
+                tab.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Write a conflict tab's choices into its file: each conflict with a choice becomes the lines
+    /// kept, and the others keep their markers. Nothing is staged: the file is still a conflict
+    /// until it is marked as resolved.
+    fn save_conflict(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(ix) else { return false };
+        let Body::Conflict { root, file, read, view: Some((state, _)), chosen, .. } = &tab.body else { return false };
+        let conflict::State::Marked(text) = &read.state else { return false };
+        if *chosen == 0 {
+            return true;
+        }
+        let (root, file, path) = (root.clone(), file.clone(), tab.path.clone());
+        // Another program may have changed the file since it was read: the choices were made on
+        // lines that are no longer there.
+        let now = conflict::read(&root, &file);
+        if now.state != read.state {
+            self.show_conflict(ix, now, cx);
+            self.tabs[ix].error = Some("The file changed on disk, so nothing was saved. Choose again.".into());
+            cx.notify();
+            return false;
+        }
+        let Ok(parsed) = conflict::parse(&file, text) else { return false };
+        let view = state.read(cx);
+        let kept = conflict::apply(text, parsed.conflicts(), |ix| view.conflict_resolution(&file, ix));
+        if let Err(e) = std::fs::write(&path, kept) {
+            self.tabs[ix].error = Some(format!("Could not save: {e}"));
+            cx.notify();
+            return false;
+        }
+        let read = conflict::read(&root, &file);
+        self.show_conflict(ix, read, cx);
+        cx.notify();
+        true
+    }
+
+    /// Do what a conflict tab's button says, off the main thread, then read the file again.
+    fn resolve(&mut self, ix: usize, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(ix) else { return };
+        let id = tab.id;
+        if choice == Choice::Open {
+            let path = tab.path.clone();
+            return self.open(path, None, true, window, cx);
+        }
+        let Body::Conflict { root, file, busy, .. } = &mut tab.body else { return };
+        if std::mem::replace(busy, true) {
+            return;
+        }
+        let (root, file) = (root.clone(), file.clone());
+        cx.notify();
+        let task = cx.background_spawn({
+            let root = root.clone();
+            async move {
+                match choice {
+                    Choice::Keep => git::resolve_keep(&root, &file),
+                    Choice::Delete => git::resolve_delete(&root, &file),
+                    Choice::Current => git::resolve_take(&root, &file, git::Side::Current),
+                    Choice::Incoming => git::resolve_take(&root, &file, git::Side::Incoming),
+                    Choice::Open => Ok(()),
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(tab) = this.place_of(id).and_then(|ix| this.tabs.get_mut(ix)) {
+                    if let Body::Conflict { busy, .. } = &mut tab.body {
+                        *busy = false;
+                    }
+                    tab.error = result.err();
+                }
+                cx.emit(EditorEvent::GitChanged(root));
+                this.refresh_diffs(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The active conflict tab: what it shows, and each conflict's two labels and choice (tests).
+    pub fn test_conflict(&self, cx: &App) -> Option<serde_json::Value> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        let Body::Conflict { file, read, view, chosen, busy, .. } = &tab.body else { return None };
+        let state = match &read.state {
+            conflict::State::Resolved => "resolved",
+            conflict::State::Marked(_) => "marked",
+            conflict::State::Unmarked => "unmarked",
+            conflict::State::Unreadable(_) => "unreadable",
+            conflict::State::NotText => "notText",
+            conflict::State::OneSided { .. } => "oneSided",
+        };
+        let conflicts: Vec<serde_json::Value> = view
+            .iter()
+            .flat_map(|(view, _)| {
+                let view = view.read(cx);
+                let list = view.files().first().map(|f| f.conflicts().to_vec()).unwrap_or_default();
+                list.into_iter()
+                    .enumerate()
+                    .map(|(ix, c)| {
+                        let kept = view.conflict_resolution(file, ix).map(|r| match r {
+                            DiffConflictResolution::Current => "current",
+                            DiffConflictResolution::Incoming => "incoming",
+                            _ => "both",
+                        });
+                        serde_json::json!({"current": c.current_label().to_string(), "incoming": c.incoming_label().to_string(), "lines": [c.lines().start, c.lines().end], "kept": kept})
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let advice = conflict::advice(&read.state, read.stopped.as_ref());
+        let marked = matches!(read.state, conflict::State::Unmarked | conflict::State::Unreadable(_));
+        Some(serde_json::json!({
+            "state": state, "conflicts": conflicts, "chosen": chosen, "busy": busy, "error": tab.error,
+            "headline": read.stopped.as_ref().map(|s| s.headline()), "explain": read.stopped.as_ref().map(|s| s.explain()),
+            "title": advice.as_ref().map(|a| a.0.clone()), "detail": advice.as_ref().map(|a| a.1.clone()),
+            "choices": advice.map(|a| a.2.iter().map(|c| c.label(marked)).collect::<Vec<_>>()),
+        }))
+    }
+
+    /// The active conflict tab's buttons (tests): "choose" (`index`, and `value` "current", "incoming",
+    /// "both" or null to undo), "save", and "keep", "delete", "current", "incoming" as the buttons of a
+    /// file with no lines to choose between.
+    pub fn test_conflict_op(&mut self, op: &str, req: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.active else { return false };
+        match op {
+            "choose" => {
+                let Some(Body::Conflict { file, view: Some((state, _)), .. }) = self.tabs.get(ix).map(|t| &t.body) else { return false };
+                let keep = match req["value"].as_str() {
+                    Some("current") => Some(DiffConflictResolution::Current),
+                    Some("incoming") => Some(DiffConflictResolution::Incoming),
+                    Some("both") => Some(DiffConflictResolution::Both),
+                    _ => None,
+                };
+                let (state, file, which) = (state.clone(), file.clone(), req["index"].as_u64().unwrap_or(0) as usize);
+                state.update(cx, |s, cx| s.resolve_conflict(&file, which, keep, cx));
+                self.count_choices(&state, cx);
+                true
+            }
+            "save" => self.save_conflict(ix, cx),
+            _ => {
+                let choice = match op {
+                    "keep" => Choice::Keep,
+                    "delete" => Choice::Delete,
+                    "current" => Choice::Current,
+                    "incoming" => Choice::Incoming,
+                    _ => return false,
+                };
+                self.resolve(ix, choice, window, cx);
+                true
+            }
+        }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -1089,6 +1376,9 @@ impl EditorArea {
             self.save_as(ix, false, window, cx);
             return false;
         }
+        if matches!(self.tabs.get(ix).map(|t| &t.body), Some(Body::Conflict { .. })) {
+            return self.save_conflict(ix, cx);
+        }
         self.keep(ix, cx);
         let Some(tab) = self.tabs.get_mut(ix) else { return false };
         let Body::Text { state, saved, dirty, is_new, .. } = &mut tab.body else { return false };
@@ -1222,6 +1512,7 @@ impl EditorArea {
                     Body::Diff { commit: Some((short, _)), .. } => Some(short.clone()),
                     Body::Diff { base: DiffBase::Staged, .. } => Some("staged".to_string()),
                     Body::Diff { .. } => Some("changes".to_string()),
+                    Body::Conflict { .. } => Some("conflict".to_string()),
                     _ if dup => tab.path.parent().map(paths::file_name),
                     _ => None,
                 };
@@ -1305,6 +1596,17 @@ impl EditorArea {
                 .into(),
                 false,
             )),
+            (Body::Conflict { read, view, chosen, .. }, _, _) => {
+                let conflicts = view.as_ref().and_then(|(v, _)| v.read(cx).files().first().map(|f| f.conflicts().len())).unwrap_or(0);
+                Some(match &read.state {
+                    conflict::State::Marked(_) if *chosen > 0 => (format!("{chosen} of {conflicts} chosen. Save to write them to the file."), true),
+                    conflict::State::Marked(_) => {
+                        (format!("{conflicts} conflict{}: choose what to keep in each", if conflicts == 1 { "" } else { "s" }), false)
+                    }
+                    conflict::State::Resolved => ("Resolved".into(), false),
+                    _ => ("Conflict".into(), false),
+                })
+            }
             (_, Some(Notice::ChangedOnDisk), _) => {
                 actions = actions
                     .child(ui::small_button("reload", "Reload").on_click(cx.listener(move |this, _, window, cx| this.reload(ix, window, cx))))
@@ -1318,14 +1620,22 @@ impl EditorArea {
             (Body::Text { is_new: true, .. }, _, _) => Some(("New file. Save to create it.".into(), false)),
             _ => None,
         };
-        if let Body::Diff { root, file, .. } = &tab.body {
-            let target = root.join(&file.path);
-            if target.is_file() {
-                actions = actions.child(
-                    ui::small_button("open-file", "Open file")
-                        .on_click(cx.listener(move |this, _, window, cx| this.open(target.clone(), None, true, window, cx))),
-                );
-            }
+        if let Body::Conflict { chosen, .. } = &tab.body
+            && *chosen > 0
+        {
+            actions = actions.child(
+                ui::small_button("save-choices", "Save").tooltip(ui::tooltip(bindings::tip("Write your choices to the file", "saveFile", cx))).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_conflict(ix, cx);
+                    }),
+                ),
+            );
+        }
+        if !tab.is_file() && tab.path.is_file() {
+            let target = tab.path.clone();
+            actions = actions.child(
+                ui::small_button("open-file", "Open file").on_click(cx.listener(move |this, _, window, cx| this.open(target.clone(), None, true, window, cx))),
+            );
         }
         if let Some(rendered) = self.is_rendered() {
             let (icon, label) = if rendered { ("icons/file-text.svg", "Show source") } else { ("icons/eye.svg", "Open preview") };
@@ -1355,9 +1665,74 @@ impl EditorArea {
             .into_any_element()
     }
 
-    fn render_body(&self, ix: usize) -> AnyElement {
+    /// What a conflict tab shows: the file's conflicts under a line on which side is which, or a
+    /// few words on a file with no lines to choose between, with the buttons that resolve it.
+    fn render_conflict(
+        &self,
+        ix: usize,
+        read: &conflict::Read,
+        view: &Option<(Entity<DiffState>, Subscription)>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let (Some((view, _)), None) = (view, conflict::advice(&read.state, read.stopped.as_ref())) {
+            let strip = read.stopped.as_ref().map(|stopped| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .gap(px(9.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(c(theme::LINE))
+                    .bg(ca(theme::ORANGE, 0.08))
+                    .text_size(px(12.))
+                    .child(div().pt(px(1.)).child(svg().path("icons/circle-alert.svg").size(px(14.)).flex_none().text_color(c(theme::ORANGE))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child(stopped.headline()))
+                            .child(div().text_color(c(theme::MUTED)).child(stopped.explain())),
+                    )
+            });
+            return div().size_full().flex().flex_col().children(strip).child(div().flex_1().min_h_0().child(Diff::new(view))).into_any_element();
+        }
+        let Some((title, detail, choices)) = conflict::advice(&read.state, read.stopped.as_ref()) else { return div().into_any_element() };
+        // The same button stages a file whose markers are gone, and one a side deleted.
+        let marked = matches!(read.state, conflict::State::Unmarked | conflict::State::Unreadable(_));
+        let buttons = choices.into_iter().enumerate().map(|(n, choice)| {
+            ui::text_button(("conflict-choice", n), choice.label(marked))
+                .when(busy, |d| d.opacity(0.55).cursor_default())
+                .on_click(cx.listener(move |this, _, window, cx| this.resolve(ix, choice, window, cx)))
+        });
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().text_center().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child(title))
+                    .child(div().text_center().text_color(c(theme::MUTED)).child(detail))
+                    .child(div().flex().gap(px(8.)).pt(px(6.)).children(buttons)),
+            )
+            .into_any_element()
+    }
+
+    fn render_body(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[ix];
         match &tab.body {
+            Body::Conflict { read, view, busy, .. } => self.render_conflict(ix, read, view, *busy, cx),
             Body::Text { rendered: Some((view, _)), .. } => view.clone().into_any_element(),
             Body::Text { state, .. } => Editor::new(state).bordered(false).h_full().into_any_element(),
             // Committed, staged away or reverted while the diff was open.
@@ -1447,7 +1822,7 @@ impl Render for EditorArea {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .child(div().relative().flex_none().child(self.render_tabs(cx)).child(bindings::layer(Scope::EditorTabs, focus)))
             .child(self.render_bar(ix, cx))
-            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)).child(follow))
+            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix, cx)).child(follow))
             .into_any_element()
     }
 }

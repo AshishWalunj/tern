@@ -129,6 +129,8 @@ impl Repos {
             }
             GitPanelEvent::OpenDiff { root, file, base } => cx.emit(GitPanelEvent::OpenDiff { root: root.clone(), file: file.clone(), base: *base }),
             GitPanelEvent::OpenFile(p) => cx.emit(GitPanelEvent::OpenFile(p.clone())),
+            GitPanelEvent::Changed => cx.emit(GitPanelEvent::Changed),
+            GitPanelEvent::OpenConflict { root, file } => cx.emit(GitPanelEvent::OpenConflict { root: root.clone(), file: file.clone() }),
             GitPanelEvent::OpenCommitDiff { root, commit, file } => {
                 cx.emit(GitPanelEvent::OpenCommitDiff { root: root.clone(), commit: commit.clone(), file: file.clone() })
             }
