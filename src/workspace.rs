@@ -612,6 +612,7 @@ impl WorkspaceView {
                     let _ = ex.update(cx, |ex, cx| ex.set_active_file(p, cx));
                 }
                 EditorEvent::Problem(text) => this.show_notice(text.clone(), true, cx),
+                EditorEvent::Note(text) => this.show_notice(text.clone(), false, cx),
                 EditorEvent::ShowInFiles(p) => {
                     let p = p.clone();
                     this.later(cx, move |this, window, cx| {
@@ -2394,6 +2395,7 @@ impl WorkspaceView {
         });
         // Set apart: the macro takes no more keys than it has above.
         state["emptyScreen"] = self.empty_text(cx).into();
+        state["definition"] = ed.test_definition();
         state
     }
 
@@ -2533,6 +2535,17 @@ impl WorkspaceView {
                 let saved = self.pane.editor.update(cx, |ed, cx| ed.save_active_to(path, window, cx));
                 serde_json::json!({"ok": saved})
             }
+            "editor_bounds" => {
+                // Where `len` characters of the active file are in the window, from `line` and `column` (counted from 1).
+                let number = |key: &str| req[key].as_u64().unwrap_or(1) as u32;
+                let bounds = self.pane.editor.read(cx).test_text_bounds(number("line"), number("column"), number("len") as usize, cx);
+                match bounds {
+                    Some(b) => {
+                        serde_json::json!({"x": f32::from(b.origin.x), "y": f32::from(b.origin.y), "w": f32::from(b.size.width), "h": f32::from(b.size.height)})
+                    }
+                    None => serde_json::json!({"error": "that text is not on screen"}),
+                }
+            }
             "editor_set" => {
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 self.pane.editor.update(cx, |ed, cx| ed.set_active_text(text, window, cx));
@@ -2624,6 +2637,7 @@ impl WorkspaceView {
                     }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
                     "format_document" => self.format_document(window, cx),
+                    "go_to_definition" => self.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx)),
                     "toggle_sidebar" => self.toggle_sidebar(window, cx),
                     "toggle_full_screen" => window.toggle_fullscreen(),
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
@@ -3904,6 +3918,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleRendered, window, cx| this.pane.editor.update(cx, |ed, cx| ed.toggle_rendered(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {

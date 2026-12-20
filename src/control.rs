@@ -176,15 +176,16 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
-        "type" | "action" | "editor_set" | "editor_save_as" | "git_open" | "screenshot" | "tab" | "project" | "explorer" | "git" | "branch"
-        | "settings_page" | "palette" => {
+        "type" | "action" | "editor_set" | "editor_bounds" | "editor_save_as" | "git_open" | "screenshot" | "tab" | "project" | "explorer" | "git"
+        | "branch" | "settings_page" | "palette" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle
                 .update(cx, |_, window, cx| match cmd {
                     "screenshot" => screenshot(window, req["path"].as_str().unwrap_or("/tmp/tern.png"), cx),
-                    // As the app draws a frame after each change: the palette's list is set up as it is drawn.
-                    "palette" => {
+                    // As the app draws a frame after each change: the palette's list is set up as it is drawn, and
+                    // text is where it was last drawn.
+                    "palette" | "editor_bounds" => {
                         draw_now(window, cx);
                         view.update(cx, |v, cx| v.test_command(&req, window, cx)).unwrap_or(json!({"error": "gone"}))
                     }

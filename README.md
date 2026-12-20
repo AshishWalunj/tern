@@ -145,6 +145,14 @@ their history. How both comparisons were measured, and how to run them yourself,
   type on its text: rustfmt, prettier, ruff or black, gofmt, shfmt, taplo or clang-format. Tern uses the project's own
   copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. The
   result stays unsaved until ⌘S.
+- **Go to definition**: hold ⌘ over a name or an import path and it is underlined when Tern can follow it; ⌘-click
+  goes there. F12 does the same from the cursor, and so does **Go to definition** in the command palette. A call or
+  an imported name leads to where it is declared, in the same file or another; an import path opens its file, in the
+  tab it already has. It works in JavaScript, TypeScript, Rust, Python and Go, on the text as it is on screen, saved
+  or not. Tern reads the code's syntax and follows imports itself rather than running a language server, so nothing
+  is indexed and nothing runs until you ask. In exchange it knows names, not types: for `user.save()` it finds a
+  `save` in the project, the nearest one first, and says when there are more. A name that nothing in the file brings
+  in is looked for through the project when you click, not while the pointer only moves.
 - **Markdown preview**: with a `.md` file open, run **Markdown: Open preview** from the command palette, or click the
   eye above the file, to read it formatted; the same place takes you back to the source. It follows your unsaved edits
   and changes on disk. Links open files in Tern and web pages in your browser. Pictures on the web are not downloaded:
@@ -153,7 +161,7 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Command palette and quick open
 
 - **⇧⌘P** opens the command palette: type part of a command's name, move with ↑ ↓ and press Enter. It lists what
-  the menus do, with their shortcuts, and Format document.
+  the menus do, with their shortcuts, Format document and Go to definition.
 - **⌘P** finds a file in the project by name, or a terminal by its name or folder; terminals are listed first and
   marked. Enter opens the file or shows the terminal. Escape or a click outside closes either.
 
@@ -304,6 +312,7 @@ without warnings.
 | ⌘O | Open a folder as a new workspace |
 | ⇧⌘N | New Tern window |
 | ⌘S | Save the open file |
+| F12, ⌘-click | In the editor: go to the definition of the name at the cursor, or the one clicked |
 | ⌥⌘N | New text file, untitled until saved |
 | ⌘W / ⇧⌘W | Close the tab / the window |
 | ⌘= / ⌘- / ⌘0 | Text size bigger / smaller / reset |

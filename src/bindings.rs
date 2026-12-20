@@ -337,6 +337,9 @@ pub fn commands() -> Vec<Command> {
     let mut list = vec![
         cmd("formatDocument", "Format document", Editor, &[], Box::new(FormatDocument))
             .listed("icons/wand-sparkles.svg", &["beautify", "prettier", "rustfmt", "tidy"]),
+        // In the editor only: a program in a terminal keeps F12 for itself.
+        cmd("goToDefinition", "Go to definition", Editor, &["f12 in editor"], Box::new(GoToDefinition))
+            .listed("icons/corner-down-right.svg", &["jump", "declaration", "symbol", "function", "import", "source"]),
         cmd("quickOpen", "Go to file or terminal…", General, &["cmd-p"], Box::new(QuickOpen)).listed("icons/search.svg", &["open", "find", "quick", "search"]),
         cmd("newTerminal", "New terminal", Terminal, &["cmd-t"], Box::new(NewTerminal)).listed("icons/terminal.svg", &["tab", "shell"]),
         cmd("newTerminalInFolder", "New terminal in folder…", Terminal, &["shift-cmd-t"], Box::new(NewTerminalInFolder))
@@ -618,6 +621,9 @@ pub fn warnings(binding: &Binding, cx: &App) -> Vec<String> {
         out.push(format!("While you edit text, {} is \"{what}\". This takes its place.", input.label()));
     }
     let in_terminal = Scope::Terminal.overlaps(binding.scope);
+    if matches!(input, Input::Mouse { button: MouseButton::Left, .. }) && Scope::Editor.overlaps(binding.scope) && *m == Modifiers::command() {
+        out.push("In the editor, ⌘ click goes to a definition. This takes its place.".into());
+    }
     match input {
         Input::Key { .. } if in_terminal && m.control && !m.platform => {
             out.push(format!("Programs in a terminal no longer get {}.", input.label()));
@@ -690,7 +696,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 48);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 49);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

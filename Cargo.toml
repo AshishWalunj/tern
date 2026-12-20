@@ -51,6 +51,11 @@ notify = "9"
 # Reading the file:// URLs macOS opens Tern with. GPUI already builds it.
 url = "2"
 schemars = "1"
+# Go to definition (src/definition) reads a file's syntax tree with the parser and grammars gpui-component
+# already builds for colouring, and answers the editor in the types it asks in. Both have to stay the
+# versions gpui-component uses.
+tree-sitter = "0.26"
+lsp-types = "0.97"
 # The code a phone scans to open this Mac (src/remote.rs). It has no dependencies of its own.
 qrcodegen = "1.8"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }

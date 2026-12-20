@@ -1,16 +1,21 @@
 //! The editor pane: file tabs (edit and save), diffs of changed files, image previews.
 
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
+use gpui_kit::component::input::{self, DefinitionProvider, Editor, EditorState, InputEvent, InputHitArea, Position, Rope, RopeExt, ShowDocumentHandler};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::bindings::{self, Scope};
+use crate::definition::{self, Found};
 use crate::explorer::{DraggedPath, copy_path};
 use crate::git::{DiffBase, FileStatus};
 use crate::markdown::{Rendered, RenderedEvent, is_markdown};
@@ -27,6 +32,8 @@ pub enum EditorEvent {
     ActiveFile(Option<PathBuf>),
     /// Something to tell the user, that went wrong.
     Problem(String),
+    /// Something to tell the user, that went right.
+    Note(String),
     /// A tab's menu asks for its file in the file browser.
     ShowInFiles(PathBuf),
 }
@@ -45,6 +52,8 @@ enum Body {
         is_new: bool,
         /// A Markdown file shown formatted, instead of its source.
         rendered: Option<(Entity<Rendered>, Subscription)>,
+        /// Where the names in it lead, for a language Tern can follow them in.
+        lookups: Option<Rc<Lookups>>,
         _sub: Subscription,
     },
     /// The picture goes from memory with its tab: GPUI's own cache keeps every image ever shown.
@@ -126,11 +135,137 @@ pub struct EditorArea {
     focus: FocusHandle,
     /// The project's folder, where Save asks to put an untitled file.
     folder: Option<PathBuf>,
-    /// The folders beside the editor: the project's, or each of a workspace's projects'.
-    folders: Vec<PathBuf>,
+    /// The folders beside the editor: the project's, or each of a workspace's projects'. Shared with the tabs'
+    /// lookups, which import paths are followed from.
+    folders: Rc<RefCell<Vec<PathBuf>>>,
+    /// The lookup a click or Go to definition is waiting for. A new one takes its place, which stops it.
+    following: Task<()>,
+    /// Whether a mouse button was down when the pointer last moved over the text: something is being dragged.
+    dragging: Rc<Cell<bool>>,
 }
 
 impl EventEmitter<EditorEvent> for EditorArea {}
+
+/// What started a lookup, which says what to do when there is nothing to go to.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    /// ⌘-click: on something that isn't a name, it is a click.
+    Click,
+    Command,
+}
+
+/// Stops a lookup that nobody waits for any more: the pointer moved on, or another one was asked for.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// An answer, for the text it was given for.
+struct Answer {
+    text: Rope,
+    /// The characters it is about: asked again inside them, it is the same.
+    span: Range<usize>,
+    found: Found,
+    /// The project was looked through for it, so "not found" is final.
+    deep: bool,
+}
+
+/// Where the names in one file's text lead (src/definition). The editor asks it while ⌘ is held and the pointer is
+/// over the text; a click and Go to definition ask it too, and then it also looks through the project.
+struct Lookups {
+    file: PathBuf,
+    folders: Rc<RefCell<Vec<PathBuf>>>,
+    /// The last answer. The pointer asks again each time it moves, mostly about the same name.
+    last: Rc<RefCell<Option<Answer>>>,
+}
+
+impl Lookups {
+    /// What was found the last time, if that was for this text and place. A name not found counts only when it was
+    /// looked for as far as is asked now.
+    fn remembered(&self, text: &Rope, offset: usize, deep: bool) -> Option<Found> {
+        let last = self.last.borrow();
+        let answer = last.as_ref().filter(|a| a.span.start <= offset && offset <= a.span.end)?;
+        let settled = matches!(answer.found, Found::Place { .. }) || answer.deep || !deep;
+        (settled && answer.text == *text).then(|| answer.found.clone())
+    }
+
+    /// Look the name at `offset` up away from the main thread. `unsaved`: the other files open with changes not
+    /// saved, which are read as they are open. Dropping the task stops the work.
+    fn find(&self, text: &Rope, offset: usize, deep: bool, unsaved: Vec<(PathBuf, Rope)>, cx: &mut App) -> Task<Found> {
+        let (file, folders, text) = (self.file.clone(), self.folders.borrow().clone(), text.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let waiting = StopOnDrop(stop.clone());
+        let last = self.last.clone();
+        let work = cx.background_spawn({
+            let text = text.clone();
+            async move {
+                let unsaved = |path: &Path| unsaved.iter().find(|(open, _)| open == path).map(|(_, text)| text.to_string());
+                let ask = definition::Ask { file: &file, offset, folders: &folders, deep, unsaved: &unsaved };
+                definition::lookup(text.to_string(), &ask, &stop)
+            }
+        });
+        cx.spawn(async move |_| {
+            // Kept for as long as someone waits for the answer: when this task is dropped, the work stops.
+            let _waiting = waiting;
+            let found = work.await;
+            let span = match &found {
+                Found::Place { origin, .. } | Found::Missing { origin, .. } => origin.clone(),
+                Found::Nothing => text.word_range(offset).unwrap_or(offset..offset),
+            };
+            *last.borrow_mut() = Some(Answer { text, span, found: found.clone(), deep });
+            found
+        })
+    }
+
+    /// The last answer as a test reads it: the name, and where it leads.
+    fn test_state(&self) -> serde_json::Value {
+        match self.last.borrow().as_ref().map(|a| &a.found) {
+            Some(Found::Place { name, place, others, .. }) => {
+                serde_json::json!({"name": name, "path": place.path, "line": place.line + 1, "column": place.column + 1, "others": others})
+            }
+            Some(Found::Missing { name, .. }) => serde_json::json!({"name": name, "missing": true}),
+            Some(Found::Nothing) | None => serde_json::Value::Null,
+        }
+    }
+}
+
+/// Whether the character at `offset` could be part of a name or a path, so a lookup is worth starting.
+fn worth_a_look(text: &Rope, offset: usize) -> bool {
+    if text.len() > definition::MAX_SOURCE {
+        return false;
+    }
+    let at = text.offset_to_point(offset.min(text.len()));
+    definition::worth_a_look(&text.slice_line(at.row).to_string(), at.column)
+}
+
+impl DefinitionProvider for Lookups {
+    /// Asked by the editor as the pointer moves with ⌘ held: what it underlines and gives a hand pointer. The
+    /// project is not looked through for this, only the file and what it imports.
+    fn definitions(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<anyhow::Result<Vec<lsp_types::LocationLink>>> {
+        let link = |text: &Rope, found: &Found| {
+            let Found::Place { origin, place, .. } = found else { return vec![] };
+            let Some(target_uri) = url::Url::from_file_path(&place.path).ok().and_then(|url| url.as_str().parse().ok()) else { return vec![] };
+            let from = lsp_types::Range::new(text.offset_to_position(origin.start), text.offset_to_position(origin.end));
+            let to = Position::new(place.line, place.column);
+            let to = lsp_types::Range::new(to, to);
+            vec![lsp_types::LocationLink { origin_selection_range: Some(from), target_uri, target_range: to, target_selection_range: to }]
+        };
+        if let Some(found) = self.remembered(text, offset, false) {
+            return Task::ready(Ok(link(text, &found)));
+        }
+        if !worth_a_look(text, offset) {
+            return Task::ready(Ok(vec![]));
+        }
+        // Other tabs are read as they are on disk here: the editor asks from inside its own update, where they
+        // can't be read. A click reads them as they are open.
+        let work = self.find(text, offset, false, vec![], cx);
+        let text = text.clone();
+        cx.spawn(async move |_| Ok(link(&text, &work.await)))
+    }
+}
 
 /// Tabs on their way from one project's editor to another's (see `EditorArea::take_tabs`).
 pub struct Moved(Vec<Tab>);
@@ -242,13 +377,21 @@ fn size_label(n: u64) -> String {
 
 impl EditorArea {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle(), folder: None, folders: vec![] }
+        EditorArea {
+            tabs: vec![],
+            active: None,
+            focus: cx.focus_handle(),
+            folder: None,
+            folders: Rc::default(),
+            following: Task::ready(()),
+            dragging: Rc::default(),
+        }
     }
 
     pub fn set_folders(&mut self, folder: PathBuf, folders: &[PathBuf]) {
         self.folder = Some(folder);
-        if self.folders != folders {
-            self.folders = folders.to_vec();
+        if *self.folders.borrow() != folders {
+            *self.folders.borrow_mut() = folders.to_vec();
         }
     }
 
@@ -405,9 +548,31 @@ impl EditorArea {
 
     fn text_body(&mut self, path: &Path, text: String, is_new: bool, wrap: bool, window: &mut Window, cx: &mut Context<Self>) -> Body {
         let language = language_for(path);
-        let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone()));
+        let lookups = definition::Lang::of(path).map(|_| Rc::new(Lookups { file: path.to_path_buf(), folders: self.folders.clone(), last: Rc::default() }));
+        let area = cx.weak_entity();
+        let state = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone());
+            if let Some(lookups) = &lookups {
+                // Where the editor goes by itself (a click with ⌘ and another key held), it asks to be shown the
+                // place, which may be in another file.
+                let show: ShowDocumentHandler = Rc::new(move |params, window, cx| {
+                    let Some(path) = paths::from_url(params.uri.as_str()) else { return false };
+                    let at = params.selection.map(|range| (range.start.line + 1, range.start.character + 1));
+                    let area = area.clone();
+                    // It asks from inside its own update, where a tab can't be given the keyboard yet.
+                    window.defer(cx, move |window, cx| {
+                        let _ = area.update(cx, |ed, cx| ed.open(path, at, true, window, cx));
+                    });
+                    true
+                });
+                let lsp = state.lsp_mut();
+                lsp.definition_provider = Some(lookups.clone());
+                lsp.show_document = Some(show);
+            }
+            state
+        });
         let sub = watch_edits(&state, cx);
-        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, _sub: sub }
+        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, lookups, _sub: sub }
     }
 
     /// A name for a new untitled file that no open tab has: Untitled-1, Untitled-2…
@@ -661,6 +826,144 @@ impl EditorArea {
             _ => return,
         };
         window.focus(&handle, cx);
+    }
+
+    // ---------- go to definition ----------
+
+    /// The source on screen that names can be followed in: its tab, text and lookups.
+    fn followable(&self) -> Option<(TabId, Entity<EditorState>, Rc<Lookups>)> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        match &tab.body {
+            Body::Text { state, rendered: None, lookups: Some(lookups), .. } => Some((tab.id, state.clone(), lookups.clone())),
+            _ => None,
+        }
+    }
+
+    /// Go to where the name at the cursor is declared, or the file its import path names.
+    pub fn go_to_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, state, _)) = self.followable() else {
+            cx.emit(EditorEvent::Problem("Go to definition works in JavaScript, TypeScript, Rust, Python and Go files.".into()));
+            return;
+        };
+        let offset = state.read(cx).cursor();
+        self.follow(id, offset, Asked::Command, window, cx);
+    }
+
+    /// ⌘-click on a name or an import path goes to its definition. Anything else is left to the editor: a plain
+    /// click, a drag, ⌘ on a blank.
+    fn click_to_definition(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button != MouseButton::Left || e.click_count != 1 || e.modifiers != Modifiers::secondary_key(cx) {
+            return;
+        }
+        let Some((id, state, _)) = self.followable() else { return };
+        let offset = {
+            let state = state.read(cx);
+            let Some(InputHitArea::Text { offset, .. }) = state.hit_test(e.position).map(|hit| hit.area) else { return };
+            // Past the end of a line the caret would go to its last character, which the pointer is not on.
+            let on_it = state.text().word_range(offset).and_then(|word| state.range_to_bounds(&word)).is_none_or(|b| b.dilate(px(4.)).contains(&e.position));
+            if !on_it || !worth_a_look(state.text(), offset) {
+                return;
+            }
+            offset
+        };
+        cx.stop_propagation();
+        window.prevent_default();
+        self.follow(id, offset, Asked::Click, window, cx);
+    }
+
+    /// Look up what is at `offset` of a tab's text, through the project too, then go there or say why not.
+    fn follow(&mut self, id: TabId, offset: usize, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Body::Text { state, lookups: Some(lookups), .. }) = self.place_of(id).and_then(|ix| self.tabs.get(ix)).map(|tab| &tab.body) else { return };
+        let (state, lookups) = (state.clone(), lookups.clone());
+        let text = state.read(cx).text().clone();
+        // The other files with changes not saved yet: a declaration is where it is in the tab, not on disk.
+        let others = self.tabs.iter().filter(|tab| tab.id != id && !tab.untitled);
+        let unsaved: Vec<(PathBuf, Rope)> = others
+            .filter_map(|tab| match &tab.body {
+                Body::Text { state, dirty: true, .. } => Some((tab.path.clone(), state.read(cx).text().clone())),
+                _ => None,
+            })
+            .collect();
+        // Answered already, while ⌘ was held over it (from the files as they are on disk).
+        if let Some(found) = lookups.remembered(&text, offset, true).filter(|_| unsaved.is_empty()) {
+            return self.arrive(id, offset, found, asked, window, cx);
+        }
+        let work = lookups.find(&text, offset, true, unsaved, cx);
+        let state = state.downgrade();
+        self.following = cx.spawn_in(window, async move |this, cx| {
+            let found = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Only for the text it was asked about, in a tab that is still open.
+                let same = state.upgrade().is_some_and(|state| *state.read(cx).text() == text);
+                if same && this.place_of(id).is_some() {
+                    this.arrive(id, offset, found, asked, window, cx);
+                }
+            });
+        });
+    }
+
+    fn arrive(&mut self, id: TabId, offset: usize, found: Found, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let state = match self.place_of(id).and_then(|ix| self.tabs.get(ix)).map(|tab| &tab.body) {
+            Some(Body::Text { state, .. }) => state.clone(),
+            _ => return,
+        };
+        // The underline was for ⌘ held over the name; it would stay until the pointer moves.
+        state.update(cx, |state, cx| state.clear_hover_state(cx));
+        match found {
+            Found::Place { name, place, others, .. } => {
+                self.open(place.path, Some((place.line + 1, place.column + 1)), true, window, cx);
+                if others > 0 {
+                    let more = if others == 1 { "1 more place".to_string() } else { format!("{others} more places") };
+                    cx.emit(EditorEvent::Note(format!("{name} is declared in {more}. This is the nearest.")));
+                }
+            }
+            Found::Missing { name, file: true, .. } => cx.emit(EditorEvent::Problem(format!("No file found for {name}."))),
+            Found::Missing { name, .. } => cx.emit(EditorEvent::Problem(format!("No definition found for {name}."))),
+            Found::Nothing if asked == Asked::Click => {
+                // Not a name after all (a keyword, a comment): the click puts the caret there, as it would have.
+                state.update(cx, |state, cx| {
+                    let at = state.text().offset_to_position(offset);
+                    state.set_cursor_position(at, window, cx);
+                });
+            }
+            Found::Nothing => cx.emit(EditorEvent::Problem("Put the cursor on a name or an import path to go to its definition.".into())),
+        }
+    }
+
+    /// ⌘ went down or up with the pointer at rest over the text. The editor looks under the pointer only as it
+    /// moves, so it is told the pointer moved; with ⌘ up, the underline goes.
+    fn modifiers_changed(&mut self, e: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, state, _)) = self.followable() else { return };
+        let position = window.mouse_position();
+        if state.read(cx).hit_test(position).is_none() {
+            return;
+        }
+        if e.modifiers.secondary(cx) {
+            // A move with no button held would end a drag for whatever follows one.
+            if self.dragging.get() || cx.has_active_drag() {
+                return;
+            }
+            let moved = MouseMoveEvent { position, pressed_button: None, modifiers: e.modifiers };
+            // Deferred: the window is still handling the event this came with.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+            });
+        } else {
+            state.update(cx, |state, cx| state.clear_hover_state(cx));
+        }
+    }
+
+    /// Where a run of the active file's text is in the window, to point at it (tests): line and column from 1.
+    pub fn test_text_bounds(&self, line: u32, column: u32, len: usize, cx: &App) -> Option<Bounds<Pixels>> {
+        let Some(Body::Text { state, rendered: None, .. }) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) else { return None };
+        let state = state.read(cx);
+        let start = state.text().position_to_offset(&Position::new(line.saturating_sub(1), column.saturating_sub(1)));
+        state.range_to_bounds(&(start..start + len))
+    }
+
+    /// What ⌘ over the active file's text last found (tests).
+    pub fn test_definition(&self) -> serde_json::Value {
+        self.followable().map_or(serde_json::Value::Null, |(_, _, lookups)| lookups.test_state())
     }
 
     // ---------- Markdown shown formatted ----------
@@ -1123,6 +1426,11 @@ impl Render for EditorArea {
                 }
             });
         };
+        // After a mouse button someone gave a command, so that goes first.
+        let dragging = self.dragging.clone();
+        let follow = bindings::layer(Scope::Editor, focus.clone())
+            .capture_any_mouse_down(cx.listener(Self::click_to_definition))
+            .on_mouse_move(move |e, _, _| dragging.set(e.pressed_button.is_some()));
         div()
             .key_context("Editor")
             .track_focus(&self.focus)
@@ -1130,9 +1438,16 @@ impl Render for EditorArea {
             .flex()
             .flex_col()
             .bg(c(theme::BG))
-            .child(div().relative().flex_none().child(self.render_tabs(cx)).child(bindings::layer(Scope::EditorTabs, focus.clone())))
+            // The editor's own Go to definition, in its right-click menu, would not look through the project or say
+            // when it finds nothing.
+            .capture_action(cx.listener(|this, _: &input::GoToDefinition, window, cx| {
+                cx.stop_propagation();
+                this.go_to_definition(window, cx);
+            }))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .child(div().relative().flex_none().child(self.render_tabs(cx)).child(bindings::layer(Scope::EditorTabs, focus)))
             .child(self.render_bar(ix, cx))
-            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)).child(bindings::layer(Scope::Editor, focus)))
+            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)).child(follow))
             .into_any_element()
     }
 }
@@ -1164,7 +1479,7 @@ fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mu
         };
         if tab.has_path() {
             let on_disk = tab.path.is_file();
-            let in_project = paths::relative(&tab.path, &ed.folders).is_some();
+            let in_project = paths::relative(&tab.path, &ed.folders.borrow()).is_some();
             menu = menu
                 .item(item("Show in Finder", |_, _, path, _, cx| cx.reveal_path(path)).disabled(!on_disk))
                 .item(item("Show in Files", |_, _, path, _, cx| cx.emit(EditorEvent::ShowInFiles(path.to_path_buf()))).disabled(!on_disk || !in_project))
@@ -1172,7 +1487,7 @@ fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mu
                 .item(item("Copy path", |_, _, path, _, cx| copy_path(path, cx)))
                 .item(
                     item("Copy relative path", |ed, _, path, _, cx| {
-                        if let Some(rel) = paths::relative(path, &ed.folders) {
+                        if let Some(rel) = paths::relative(path, &ed.folders.borrow()) {
                             copy_path(rel, cx);
                         }
                     })

@@ -7061,6 +7061,7 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "lsp-types",
  "markdown",
  "memchr",
  "notify",
@@ -7069,6 +7070,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tree-sitter",
  "url",
 ]
 
