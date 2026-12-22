@@ -7054,6 +7054,7 @@ version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "block2 0.6.2",
  "dirs 6.0.0",
  "futures",
  "gpui-kit",
@@ -7065,6 +7066,7 @@ dependencies = [
  "markdown",
  "memchr",
  "notify",
+ "objc2 0.6.5",
  "polling",
  "qrcodegen",
  "schemars",

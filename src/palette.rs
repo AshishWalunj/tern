@@ -176,6 +176,12 @@ impl Palette {
         self.state.update(cx, |s, cx| s.set_query(query, window, cx));
     }
 
+    /// Adds `text` to the end of what is typed in the search box (dictation).
+    pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = format!("{}{text}", self.state.read(cx).query(cx));
+        self.state.update(cx, |s, cx| s.set_query(query, window, cx));
+    }
+
     /// What the palette lists for the query typed, as its rows read (for tests).
     pub fn test_state(&self, cx: &App) -> serde_json::Value {
         let state = self.state.read(cx);

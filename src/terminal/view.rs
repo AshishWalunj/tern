@@ -42,6 +42,25 @@ const AUTOSCROLL_EVERY: Duration = Duration::from_millis(50);
 /// How long a ⌘-click waits for the disk: longer than one that was asleep takes to start.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// Enter pressed: the absolute row it was pressed on, whether a full-screen program had the screen, and the
+/// screen's lines then.
+struct Asked {
+    row: i32,
+    alt: bool,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Asked {
+    fn now<T>(term: &alacritty_terminal::Term<T>) -> Self {
+        let grid = term.grid();
+        let seen = (0..term.screen_lines() as i32)
+            .map(|row| (0..term.columns()).map(|c| grid[Line(row)][Column(c)].c).collect::<String>().trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        Asked { row: complete::cursor_mark(term).0, alt: term.mode().contains(TermMode::ALT_SCREEN), seen }
+    }
+}
+
 pub enum TerminalEvent {
     /// Folder, branch or running program changed.
     Info,
@@ -121,6 +140,8 @@ pub struct TerminalView {
     command_pending: bool,
     /// When Enter was last sent. A command counts as finished only after output that follows it.
     enter_at: Instant,
+    /// Where Enter was last pressed, for reading the last response aloud.
+    asked: Option<Asked>,
     /// After a command's check, look once more after the next output, in case that check ran
     /// before the command did (the shell echoing the command also counts as output).
     recheck: bool,
@@ -180,6 +201,7 @@ impl TerminalView {
             visible: false,
             command_pending: true,
             enter_at: Instant::now(),
+            asked: None,
             recheck: false,
             last_full_check: Instant::now(),
             last_output: Instant::now(),
@@ -258,6 +280,43 @@ impl TerminalView {
     /// window pixels (for tests that click on a character).
     pub fn grid_layout(&self) -> Option<[f32; 4]> {
         self.layout.get().map(|l| [f32::from(l.origin.x), f32::from(l.origin.y), f32::from(l.cell_w), f32::from(l.line_h)])
+    }
+
+    /// What came after Enter was last pressed: a command's output, or a program's answer. It is the rows below
+    /// the one Enter was pressed on, without the rows that were on screen then, which drops a prompt, an input
+    /// box and status lines a program draws again below its answer, and the cursor's row: the next prompt, or
+    /// the line being typed. A full-screen program has no rows below: there it is its screen, without what was
+    /// on it then. Wrapped rows are joined into their line.
+    pub fn last_response(&self) -> Option<String> {
+        let asked = self.asked.as_ref()?;
+        let s = self.session.as_ref()?;
+        let term = s.term.lock();
+        let grid = term.grid();
+        let history = grid.history_size() as i32;
+        let first = if asked.alt { 0 } else { (asked.row + 1 - history).max(-history) };
+        let cols = term.columns();
+        let cursor = grid.cursor.point.line.0;
+        let mut lines: Vec<String> = vec![];
+        let mut joined = false;
+        for line in first..term.screen_lines() as i32 {
+            if line == cursor {
+                joined = false;
+                continue;
+            }
+            let row = &grid[Line(line)];
+            let text: String = (0..cols).map(|c| row[Column(c)].c).collect();
+            let text = text.trim_end().to_string();
+            match lines.last_mut() {
+                Some(last) if joined => last.push_str(&text),
+                _ => lines.push(text),
+            }
+            joined = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        }
+        // ponytail: a line the answer shares word for word with the screen at Enter is skipped too; telling
+        // them apart needs the program to mark its output (OSC 133), which few CLI models do.
+        let text = lines.into_iter().filter(|l| !asked.seen.contains(l.trim())).collect::<Vec<_>>().join("\n");
+        let text = text.trim_matches('\n').to_string();
+        (!text.trim().is_empty()).then_some(text)
     }
 
     /// The selected text, if any (for tests).
@@ -369,6 +428,7 @@ impl TerminalView {
             if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
                 self.command_pending = true;
                 self.enter_at = Instant::now();
+                self.asked = Some(Asked::now(&s.term.lock()));
             }
             s.write(bytes);
         }

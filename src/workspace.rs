@@ -212,6 +212,11 @@ pub struct WorkspaceView {
     /// A short message at the bottom of the window, such as what Format document did.
     notice: Option<Notice>,
     notice_seq: u64,
+    /// Reading aloud and dictation, while they go on (src/voice.rs).
+    reading: Option<Reading>,
+    dictating: Option<Dictating>,
+    /// What reading aloud last read, as said (for tests).
+    last_read: Vec<String>,
     _subs: Vec<Subscription>,
     _disk: Task<()>,
 }
@@ -235,6 +240,33 @@ struct RailEntry {
     /// Its terminals (tabs), and what their programs say they are doing.
     count: usize,
     tally: Tally,
+}
+
+/// Reading aloud, while it goes on.
+struct Reading {
+    pieces: usize,
+    at: usize,
+    paused: bool,
+    speaker: crate::voice::Speaker,
+    _task: Task<()>,
+}
+
+/// Where dictated words go: where the keyboard was when dictation started.
+enum Dictated {
+    Terminal(Entity<TerminalView>),
+    Editor(Entity<EditorArea>),
+    Palette,
+}
+
+/// Dictation, while the microphone is on.
+struct Dictating {
+    into: Dictated,
+    /// The words heard so far; they change as more is heard.
+    words: String,
+    /// Asked to stop: the last words are on their way.
+    finishing: bool,
+    listening: Option<crate::voice::Listening>,
+    _task: Task<()>,
 }
 
 struct OpenPalette {
@@ -363,6 +395,9 @@ impl WorkspaceView {
             remote: None,
             notice: None,
             notice_seq: 0,
+            reading: None,
+            dictating: None,
+            last_read: vec![],
             _subs: vec![],
             _disk: disk,
             ws,
@@ -1938,6 +1973,286 @@ impl WorkspaceView {
         )
     }
 
+    // ---------- voice: reading aloud and dictation (src/voice.rs) ----------
+
+    fn test_voice(&self) -> serde_json::Value {
+        let reading = self.reading.as_ref().map(|r| serde_json::json!({"at": r.at, "of": r.pieces}));
+        serde_json::json!({"reading": reading, "lastRead": self.last_read, "dictating": self.dictating.as_ref().map(|d| d.words.clone())})
+    }
+
+    /// ⌥⌘R. While reading, stops. Otherwise reads the selection; else, when the editor has the keyboard, its
+    /// file from the cursor's line, selecting each line as it is read; else the terminal's last response.
+    /// Returns what it reads, as said.
+    fn read_aloud(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
+        if let Some(r) = self.reading.take() {
+            r.speaker.stop();
+            cx.notify();
+            return vec![];
+        }
+        let editor = self.pane.editor.clone();
+        if editor.read(cx).contains_focus(window, cx) {
+            if let Some(text) = editor.read(cx).active_selection(cx) {
+                return self.read(crate::voice::clean(&text), None, cx);
+            }
+            if let Some((text, first)) = editor.read(cx).active_text_from_cursor(cx) {
+                return self.read(crate::voice::clean(&text), Some((editor, first)), cx);
+            }
+        }
+        let selected = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).selection_text());
+        match selected.filter(|t| !t.trim().is_empty()) {
+            Some(text) => self.read(crate::voice::clean(&text), None, cx),
+            None => self.read_last_response(cx),
+        }
+    }
+
+    /// What the active terminal's program wrote after Enter was last pressed (TerminalView::last_response).
+    fn read_last_response(&mut self, cx: &mut Context<Self>) -> Vec<String> {
+        let text = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).last_response());
+        match text {
+            Some(text) => self.read(crate::voice::clean(&text), None, cx),
+            None => {
+                self.show_notice("Nothing to read yet: run a command or ask something first, or select some text.", false, cx);
+                vec![]
+            }
+        }
+    }
+
+    /// Reads `pieces` one after another. With a file, `lines` is its editor and the line the text starts at,
+    /// to select each line as it is read.
+    fn read(&mut self, pieces: Vec<(usize, String)>, lines: Option<(Entity<EditorArea>, usize)>, cx: &mut Context<Self>) -> Vec<String> {
+        if let Some(r) = self.reading.take() {
+            r.speaker.stop();
+        }
+        let said: Vec<String> = pieces.iter().map(|(_, t)| t.clone()).collect();
+        self.last_read = said.clone();
+        if said.is_empty() {
+            self.show_notice("Nothing to read there.", false, cx);
+            return said;
+        }
+        let speaker = crate::voice::Speaker::default();
+        let voice = speaker.clone();
+        let task = cx.spawn(async move |this, cx| {
+            for (i, (line, text)) in pieces.into_iter().enumerate() {
+                let going = this
+                    .update(cx, |this, cx| {
+                        let Some(r) = &mut this.reading else { return false };
+                        r.at = i;
+                        if let Some((editor, first)) = &lines {
+                            editor.update(cx, |ed, cx| ed.select_line(first + line, cx));
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !going {
+                    return;
+                }
+                let voice = voice.clone();
+                cx.background_executor().spawn(async move { voice.say(&text) }).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.reading = None;
+                cx.notify();
+            });
+        });
+        self.reading = Some(Reading { pieces: said.len(), at: 0, paused: false, speaker, _task: task });
+        cx.notify();
+        said
+    }
+
+    fn pause_reading(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = &mut self.reading {
+            r.paused = !r.paused;
+            r.speaker.pause(r.paused);
+            cx.notify();
+        }
+    }
+
+    fn stop_reading(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.reading.take() {
+            r.speaker.stop();
+            cx.notify();
+        }
+    }
+
+    /// Where dictated words would go now: the palette's search box, the editor, or the active terminal.
+    fn dictation_target(&self, window: &Window, cx: &App) -> Option<Dictated> {
+        if self.palette.as_ref().is_some_and(|p| p.view.read(cx).has_focus(window, cx)) {
+            return Some(Dictated::Palette);
+        }
+        if self.pane.editor.read(cx).contains_focus(window, cx) {
+            return Some(Dictated::Editor(self.pane.editor.clone()));
+        }
+        self.active.and_then(|i| self.terminals.get(i)).cloned().map(Dictated::Terminal)
+    }
+
+    /// ⌥⌘V. Turns the microphone on; pressed again, types what was heard where the keyboard was. Never presses
+    /// Enter: the words are there to check first.
+    fn dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.dictating {
+            if !d.finishing {
+                d.finishing = true;
+                if let Some(l) = &d.listening {
+                    l.finish();
+                }
+                // If the last words don't come, what was heard so far is typed.
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.end_dictation(true, window, cx));
+                })
+                .detach();
+                cx.notify();
+            }
+            return;
+        }
+        let Some(into) = self.dictation_target(window, cx) else {
+            self.show_notice("Nothing to type into: open a terminal or a file first.", false, cx);
+            return;
+        };
+        match crate::voice::ready() {
+            Ok(()) => {}
+            Err(crate::voice::NotYet::Asking) => {
+                self.show_notice("Allow Tern to use the microphone and speech recognition, then press ⌥⌘V again.", false, cx);
+                return;
+            }
+            Err(crate::voice::NotYet::Refused(why)) => {
+                self.show_notice(why, true, cx);
+                return;
+            }
+        }
+        let (listening, mut heard) = match crate::voice::listen() {
+            Ok(l) => l,
+            Err(why) => {
+                self.show_notice(why, true, cx);
+                return;
+            }
+        };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(h) = heard.next().await {
+                let done = this.update_in(cx, |this, window, cx| this.heard(h, window, cx)).unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        });
+        self.dictating = Some(Dictating { into, words: String::new(), finishing: false, listening: Some(listening), _task: task });
+        cx.notify();
+    }
+
+    /// Words from dictation. True once it has ended.
+    fn heard(&mut self, heard: crate::voice::Heard, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::voice::Heard;
+        let Some(d) = &mut self.dictating else { return true };
+        match heard {
+            Heard::Words(words) => {
+                d.words = words;
+                cx.notify();
+                false
+            }
+            Heard::Done(words) => {
+                d.words = words;
+                self.end_dictation(true, window, cx);
+                true
+            }
+            Heard::Failed(why) => {
+                let heard_some = !d.words.trim().is_empty();
+                self.end_dictation(true, window, cx);
+                if !heard_some {
+                    self.show_notice(format!("Nothing was typed: {why}"), false, cx);
+                }
+                true
+            }
+        }
+    }
+
+    /// Turns the microphone off and, with `type_words`, types what was heard.
+    fn end_dictation(&mut self, type_words: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dictating { into, words, listening, _task, .. }) = self.dictating.take() else { return };
+        // It may be the task running this: let it finish rather than cancel it mid-call.
+        _task.detach();
+        drop(listening);
+        let words = words.trim();
+        if type_words && !words.is_empty() {
+            self.type_dictated(&into, words, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn type_dictated(&mut self, into: &Dictated, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match into {
+            Dictated::Terminal(t) => t.update(cx, |t, _| t.type_text(words)),
+            Dictated::Editor(editor) => {
+                if !editor.update(cx, |ed, cx| ed.insert_text(words, window, cx)) {
+                    self.show_notice("The file closed before the words were typed.", false, cx);
+                }
+            }
+            Dictated::Palette => {
+                if let Some(p) = &self.palette {
+                    p.view.update(cx, |p, cx| p.type_text(words, window, cx));
+                }
+            }
+        }
+    }
+
+    /// Above the notice in the corner: what is being heard or read, with its buttons.
+    fn render_voice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let bar = |icon: &'static str, tint: theme::Token, text: String| {
+            div()
+                .id("voice")
+                .max_w(px(460.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme::ca(tint, 0.45))
+                .bg(c(theme::RAISED))
+                .shadow_lg()
+                .occlude()
+                .text_size(px(12.5))
+                .child(ui::icon(icon, 15.).text_color(c(tint)))
+                .child(div().flex_1().min_w_0().truncate().text_color(c(theme::TEXT)).child(text))
+        };
+        if let Some(d) = &self.dictating {
+            let text = if d.finishing {
+                "Typing what was heard…".to_string()
+            } else if d.words.is_empty() {
+                "Listening… press ⌥⌘V again to type it".to_string()
+            } else {
+                d.words.clone()
+            };
+            return Some(
+                bar("icons/mic.svg", theme::RED, text)
+                    .child(Button::new("dictate-done").label("Done").small().on_click(cx.listener(|this, _, window, cx| this.dictate(window, cx))))
+                    .child(
+                        Button::new("dictate-cancel")
+                            .label("Cancel")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| this.end_dictation(false, window, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let r = self.reading.as_ref()?;
+        let text = format!("{} aloud · {} of {}", if r.paused { "Paused reading" } else { "Reading" }, r.at + 1, r.pieces);
+        Some(
+            bar("icons/volume-2.svg", theme::BLUE, text)
+                .child(
+                    Button::new("reading-pause")
+                        .label(if r.paused { "Resume" } else { "Pause" })
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.pause_reading(cx))),
+                )
+                .child(Button::new("reading-stop").label("Stop").small().on_click(cx.listener(|this, _, _, cx| this.stop_reading(cx))))
+                .into_any_element(),
+        )
+    }
+
     /// The update card where no full list on the left holds it: the projects are on top, or collapsed to squares.
     fn render_update(&self, cx: &App) -> Option<Div> {
         if self.settings_open || !(self.projects_on_top(cx) || self.ws.layout.rail_collapsed) {
@@ -2403,6 +2718,7 @@ impl WorkspaceView {
             "railCollapsed": self.ws.layout.rail_collapsed,
             "remote": self.remote.is_some(),
             "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
+            "voice": self.test_voice(),
         });
         // Set apart: the macro takes no more keys than it has above.
         state["emptyScreen"] = self.empty_text(cx).into();
@@ -2435,6 +2751,22 @@ impl WorkspaceView {
     pub fn test_command(&mut self, req: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> serde_json::Value {
         let ok = serde_json::json!({"ok": true});
         match req["cmd"].as_str().unwrap_or("") {
+            // Reading aloud says nothing under tests; dictation takes its words from `text`, as if heard.
+            "voice" => match req["op"].as_str().unwrap_or("") {
+                "read" => serde_json::json!({"read": self.read_aloud(window, cx)}),
+                "read_last" => serde_json::json!({"read": self.read_last_response(cx)}),
+                "dictate" => {
+                    let text = req["text"].as_str().unwrap_or("");
+                    match self.dictation_target(window, cx) {
+                        Some(into) => {
+                            self.type_dictated(&into, text, window, cx);
+                            ok
+                        }
+                        None => serde_json::json!({"error": "nothing takes text"}),
+                    }
+                }
+                _ => serde_json::json!({"error": "unknown voice op"}),
+            },
             "type" => {
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 match self.active.and_then(|i| self.terminals.get(i)).cloned() {
@@ -2642,6 +2974,12 @@ impl WorkspaceView {
                 let name = req["name"].as_str().unwrap_or("");
                 match name {
                     "new_terminal" => self.on_new_terminal(&NewTerminal, window, cx),
+                    "read_aloud" => {
+                        self.read_aloud(window, cx);
+                    }
+                    "pause_reading" => self.pause_reading(cx),
+                    // The real thing, microphone and all: for trying by hand in a built app.
+                    "dictate" => self.dictate(window, cx),
                     // New terminal in folder, with `path` as the folder its picker would return.
                     "new_terminal_in_folder" => self.new_terminal_at(PathBuf::from(req["path"].as_str().unwrap_or("")), cx),
                     "new_text_file" => self.on_new_text_file(&NewTextFile, window, cx),
@@ -3886,9 +4224,10 @@ impl Render for WorkspaceView {
             (false, false) => (Some(self.render_rail(cx)), None),
         };
         // In the corner, one above the other.
-        let (update, notice) = (self.render_update(cx), self.render_notice(cx));
-        let corner = (update.is_some() || notice.is_some())
-            .then(|| div().absolute().bottom(px(16.)).right(px(16.)).flex().flex_col().items_end().gap(px(10.)).children(update).children(notice));
+        let (update, notice, voice) = (self.render_update(cx), self.render_notice(cx), self.render_voice(cx));
+        let corner = (update.is_some() || notice.is_some() || voice.is_some()).then(|| {
+            div().absolute().bottom(px(16.)).right(px(16.)).flex().flex_col().items_end().gap(px(10.)).children(update).children(voice).children(notice)
+        });
         // Under the title bar, and cut off at the window's edge while it slides in.
         let remote = self.remote.as_ref().map(|(panel, _)| div().absolute().top(px(TITLE_BAR)).bottom_0().right_0().child(panel.clone()));
         let page = self.settings_page.clone().filter(|_| self.settings_open);
@@ -3944,6 +4283,14 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleRendered, window, cx| this.pane.editor.update(cx, |ed, cx| ed.toggle_rendered(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
+            .on_action(cx.listener(|this, _: &ReadAloud, window, cx| {
+                this.read_aloud(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReadLastResponse, _, cx| {
+                this.read_last_response(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PauseReading, _, cx| this.pause_reading(cx)))
+            .on_action(cx.listener(|this, _: &Dictate, window, cx| this.dictate(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
                     t.update(cx, |t, cx| t.clear(cx));

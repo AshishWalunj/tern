@@ -340,6 +340,14 @@ pub fn commands() -> Vec<Command> {
         // In the editor only: a program in a terminal keeps F12 for itself.
         cmd("goToDefinition", "Go to definition", Editor, &["f12 in editor"], Box::new(GoToDefinition))
             .listed("icons/corner-down-right.svg", &["jump", "declaration", "symbol", "function", "import", "source"]),
+        // Voice (src/voice.rs): the same in a terminal, whatever runs there, and in the editor.
+        cmd("readAloud", "Read aloud", General, &["alt-cmd-r"], Box::new(ReadAloud))
+            .listed("icons/volume-2.svg", &["speak", "say", "voice", "listen", "selection", "file", "tts", "stop reading"]),
+        cmd("readLastResponse", "Read last response aloud", General, &[], Box::new(ReadLastResponse))
+            .listed("icons/volume-2.svg", &["speak", "say", "voice", "answer", "output", "claude", "codex", "gemini", "agent"]),
+        cmd("pauseReading", "Pause or resume reading", General, &[], Box::new(PauseReading)).listed("icons/pause.svg", &["speak", "voice", "resume"]),
+        cmd("dictate", "Dictate", General, &["alt-cmd-v"], Box::new(Dictate))
+            .listed("icons/mic.svg", &["voice", "speech", "talk", "microphone", "type", "transcribe", "speak"]),
         cmd("quickOpen", "Go to file or terminal…", General, &["cmd-p"], Box::new(QuickOpen)).listed("icons/search.svg", &["open", "find", "quick", "search"]),
         cmd("newTerminal", "New terminal", Terminal, &["cmd-t"], Box::new(NewTerminal)).listed("icons/terminal.svg", &["tab", "shell"]),
         cmd("newTerminalInFolder", "New terminal in folder…", Terminal, &["shift-cmd-t"], Box::new(NewTerminalInFolder))
@@ -696,7 +704,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 49);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 51);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

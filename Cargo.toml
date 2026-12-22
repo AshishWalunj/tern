@@ -58,6 +58,10 @@ tree-sitter = "0.26"
 lsp-types = "0.97"
 # The code a phone scans to open this Mac (src/remote.rs). It has no dependencies of its own.
 qrcodegen = "1.8"
+# Dictation (src/voice.rs) calls Apple's Speech and AVFoundation frameworks. GPUI already builds both crates;
+# they have to stay the versions it uses.
+objc2 = "0.6"
+block2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [profile.release]

@@ -289,6 +289,7 @@ macOS-specific parts are:
   `curl`. Tether itself runs on Windows and Linux too.
 - `src/browser.rs`: Chrome is started with `open -b`; where that fails, the default browser opens the link.
 - `src/bindings.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
+- `src/voice.rs`: reading aloud runs `say`; dictation uses Apple's Speech and AVFoundation frameworks.
 - `scripts/bundle.sh`: the `.app` bundle.
 
 The Windows port is tracked in [issue #5](https://github.com/Nirmitee-tech/tern/issues/5), which lists these in

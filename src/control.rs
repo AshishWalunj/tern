@@ -185,8 +185,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
-        "type" | "action" | "editor_set" | "editor_bounds" | "editor_save_as" | "git_open" | "conflict" | "screenshot" | "tab" | "project" | "explorer"
-        | "git" | "branch" | "settings_page" | "palette" => {
+        "voice" | "type" | "action" | "editor_set" | "editor_bounds" | "editor_save_as" | "git_open" | "conflict" | "screenshot" | "tab" | "project"
+        | "explorer" | "git" | "branch" | "settings_page" | "palette" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle

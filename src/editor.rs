@@ -506,6 +506,46 @@ impl EditorArea {
         self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.is_dirty())
     }
 
+    /// The text selected in the active file, if any (reading aloud).
+    pub fn active_selection(&self, cx: &App) -> Option<String> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { state, .. }) => Some(state.read(cx).selected_text().to_string()).filter(|t| !t.trim().is_empty()),
+            _ => None,
+        }
+    }
+
+    /// The active file from the start of the line the cursor is on, and that line's number from 0 (reading
+    /// aloud).
+    pub fn active_text_from_cursor(&self, cx: &App) -> Option<(String, usize)> {
+        let Some(Body::Text { state, .. }) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) else { return None };
+        let state = state.read(cx);
+        let line = state.cursor_position().line as usize;
+        let text: String = state.text().to_string().split_inclusive('\n').skip(line).collect();
+        Some((text, line))
+    }
+
+    /// Selects a line of the active file, counted from 0, to show the line being read aloud.
+    pub fn select_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(Body::Text { state, .. }) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) else { return };
+        let text = state.read(cx).text().to_string();
+        let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+        let Some(this) = text[start..].split('\n').next() else { return };
+        let range = start..start + this.len();
+        state.update(cx, |s, cx| s.set_selected_range(range, cx));
+    }
+
+    /// Types `text` at the cursor of the active file, as an edit (dictation). False when no file takes text.
+    pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.active else { return false };
+        let Some(Body::Text { state, saved, dirty, .. }) = self.tabs.get_mut(ix).map(|t| &mut t.body) else { return false };
+        let state = state.clone();
+        state.update(cx, |s, cx| s.insert(text.to_string(), window, cx));
+        *dirty = *state.read(cx).text() != saved.as_str();
+        self.keep(ix, cx);
+        cx.notify();
+        true
+    }
+
     /// Replace the active file's text, as an edit (tests).
     pub fn set_active_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else { return };

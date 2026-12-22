@@ -31,6 +31,7 @@ mod tether;
 mod theme;
 mod ui;
 mod update;
+mod voice;
 mod watch;
 mod welcome;
 mod workspace;
@@ -63,7 +64,10 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         RotateCcw,
         Layers,
-        CornerDownRight
+        CornerDownRight,
+        Mic,
+        Volume2,
+        Pause
     ]
 );
 

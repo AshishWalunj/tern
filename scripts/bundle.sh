@@ -79,6 +79,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Dictation, and programs you run in Tern that listen, such as Claude Code's /voice, use the microphone.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Dictation turns what you say into text, on this Mac when its language allows.</string>
   <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
   <key>CFBundleDocumentTypes</key>
   <array>

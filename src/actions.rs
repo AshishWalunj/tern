@@ -44,6 +44,10 @@ actions!(
         GoToDefinition,
         ToggleRendered,
         ToggleSidebar,
+        ReadAloud,
+        ReadLastResponse,
+        PauseReading,
+        Dictate,
     ]
 );
 

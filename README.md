@@ -114,6 +114,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   under ssh only web links open. `tern <file>` opens a file from the shell.
 - **Selecting text.** Drag a selection past the top or bottom of the terminal and it keeps scrolling while you hold
   it there; turning the wheel mid-drag grows it too. Double-click selects a word, triple-click a line.
+- **Voice, with any CLI model.** ⌥⌘R reads aloud the selection, the open file from the cursor, or what a command
+  or Claude Code, Codex, Gemini CLI or Aider just answered, without the boxes and marks drawn around it. ⌥⌘V
+  dictates into the terminal, the editor or the palette, and never presses Enter. Both use the Mac's own voices
+  and speech recognition. Programs with their own voice input, such as Claude Code's `/voice`, can use the
+  microphone in Tern too.
 
 ### Files
 
