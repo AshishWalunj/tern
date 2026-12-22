@@ -5,7 +5,8 @@
 // project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows;
 // that each project keeps its own open files, side panel and Git panel, saved with it; that the shown
 // project's colour is the window's accent while every project's row keeps its own colour; that a file from
-// Finder dropped on the tab bar opens in the editor; and a new untitled text file, saved where you choose.
+// Finder dropped on the tab bar opens in the editor; a new untitled text file, saved where you choose; and a VS Code /
+// Cursor .code-workspace imported as a section of projects.
 // Build first: cargo build --features test-support   Usage: node tests/projects.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -314,6 +315,25 @@ try {
   asked = (await send({ cmd: 'state' })).prompt;
   s = await waitFor((s) => !s.tabs.includes('Untitled-1'), 3000);
   check(r3.ok && !asked && count(s, 'second.md') === 1 && fs.readFileSync(other, 'utf8') === 'over a saved one\n', `saving over a file open without changes asks nothing (${JSON.stringify(s.tabs)})`);
+
+  // A VS Code / Cursor workspace file (comments, trailing commas, a folder that's gone), as File → Import VS Code /
+  // Cursor workspace… adds it after its picker: its folders come in as projects under a section named after the
+  // file, keeping the names the file gives them, and the list shows that section's heading.
+  const cws = path.join(work, 'Client.code-workspace');
+  fs.writeFileSync(cws, `{
+    // written by Cursor
+    "folders": [ { "name": "Frontend (web)", "path": "demo-app" }, { "path": "./blog" }, { "path": "gone" }, ],
+  }`);
+  const before = (await state()).terminals.length;
+  const imp = await send({ cmd: 'project', op: 'import', path: cws });
+  s = await waitFor((s) => s.terminals.length === before + 2);
+  const imported = s.projects.filter((p) => p.section === 'Client').map((p) => p.name).join();
+  check(!imp.error && imported === 'Frontend (web),blog', `an imported workspace's folders are projects under its section (${imp.error ?? imported})`);
+  s = await waitFor((s) => s.rail.some((x) => x.kind === 'section' && x.name === 'Client'));
+  check(s.rail.some((x) => x.kind === 'section' && x.name === 'Client'), 'the list shows the section heading');
+  const bad = await send({ cmd: 'project', op: 'import', path: path.join(work, 'nope.code-workspace') });
+  check(!!bad.error, `a file that can't be read is refused (${bad.error})`);
+  await shot('projects-2g-imported.png');
 
   // The projects on top: saved (the old layout setting goes from the file), the tabs stay, ⌘1 is still the first
   // project, and a click on a project there shows it.

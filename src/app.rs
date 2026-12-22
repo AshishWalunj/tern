@@ -250,6 +250,37 @@ pub fn open_folder(replace: Option<AnyWindowHandle>, cx: &mut App) {
     .detach();
 }
 
+/// Ask for a VS Code / Cursor `.code-workspace` file and open its folders as projects in a new workspace.
+pub fn import_code_workspace(replace: Option<AnyWindowHandle>, cx: &mut App) {
+    pick_code_workspace(replace, cx, move |ws, cx| {
+        let id = ws.id.clone();
+        put_workspace(ws, cx);
+        open_workspace(&id, replace, cx);
+    });
+}
+
+/// Ask for a `.code-workspace` file and hand its folders, as a workspace, to `then`; a file that
+/// can't be read gets a warning on `window` (or the frontmost one).
+pub fn pick_code_workspace(window: Option<AnyWindowHandle>, cx: &mut App, then: impl FnOnce(Workspace, &mut App) + 'static) {
+    let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import".into()) });
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = picked.await else { return };
+        let Some(file) = paths.into_iter().next() else { return };
+        cx.update(|cx| match Workspace::from_code_workspace(&file) {
+            Ok(ws) => then(ws, cx),
+            Err(e) => {
+                let Some(window) = window.or_else(|| cx.active_window()) else { return eprintln!("tern: could not import {}: {e}", file.display()) };
+                let detail = format!("{}: {e}", file.display());
+                let _ = window.update(cx, |_, window, cx| {
+                    // Only an OK button: the answer isn't needed.
+                    drop(window.prompt(PromptLevel::Warning, "Could not import this workspace", Some(&detail), &["OK"], cx));
+                });
+            }
+        });
+    })
+    .detach();
+}
+
 pub fn set_menus(cx: &mut App) {
     let recent: Vec<MenuItem> =
         cx.global::<AppState>().store.recent_names(RECENT_IN_MENU).into_iter().map(|(id, name)| MenuItem::action(name, OpenRecent { id })).collect();
@@ -317,6 +348,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("New window", NewWindow),
             MenuItem::action("Open folder…", OpenFolder),
+            MenuItem::action("Import VS Code / Cursor workspace…", ImportCodeWorkspace),
             MenuItem::submenu(Menu::new("Open recent").items(recent)),
             MenuItem::separator(),
             MenuItem::action("Save file", SaveFile),
@@ -347,6 +379,8 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &NewWindow, cx| open_welcome(cx));
     cx.on_action(|_: &OpenFolder, cx| open_folder(None, cx));
+    // A workspace window adds the imported projects to itself; anywhere else they open in a new window.
+    cx.on_action(|_: &ImportCodeWorkspace, cx| import_code_workspace(None, cx));
     // A workspace window adds the project to itself; anywhere else it opens in a new window.
     cx.on_action(|_: &NewProject, cx| open_folder(None, cx));
     cx.on_action(|a: &OpenRecent, cx| open_workspace(&a.id, None, cx));

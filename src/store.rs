@@ -216,6 +216,46 @@ impl Workspace {
         }
     }
 
+    /// A VS Code / Cursor `.code-workspace` file: each folder becomes a project with one terminal,
+    /// named as the file names it. Folders that no longer exist are left out.
+    pub fn from_code_workspace(file: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(file)?;
+        let v: Value = serde_json::from_str(&strip_jsonc(&text)).map_err(|e| anyhow::anyhow!("not a workspace file: {e}"))?;
+        let base = file.parent().unwrap_or(Path::new("/"));
+        let mut ws = Workspace::new(base);
+        ws.terminals.clear();
+        ws.name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(ws.name);
+        // Its projects stay together under one heading, so several imported workspaces can share a window.
+        let section = Section { id: new_id(), name: ws.name.clone(), collapsed: false };
+        for f in v.get("folders").and_then(Value::as_array).into_iter().flatten() {
+            let Some(p) = f.get("path").and_then(Value::as_str) else { continue };
+            let p = p.strip_prefix("~/").map(|rest| crate::paths::home().join(rest)).unwrap_or_else(|| base.join(p));
+            let Ok(dir) = p.canonicalize() else { continue };
+            if !dir.is_dir() || ws.terminals.iter().any(|t| t.cwd == dir) {
+                continue;
+            }
+            let used: Vec<Option<String>> = ws.groups.iter().map(|g| g.color.clone()).collect();
+            let name = f.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(String::from);
+            let group = Group {
+                id: new_id(),
+                name: name.unwrap_or_else(|| crate::paths::file_name(&dir)),
+                color: Some(crate::theme::next_group_color(&used)),
+                section: Some(section.id.clone()),
+                folder: dir.clone(),
+                root: None,
+            };
+            let mut t = TerminalState::new(dir);
+            t.group = Some(group.id.clone());
+            ws.groups.push(group);
+            ws.terminals.push(t);
+        }
+        let Some(first) = ws.terminals.first() else { anyhow::bail!("none of its folders exist on this Mac") };
+        ws.folder = first.cwd.clone();
+        ws.active_terminal_id = Some(first.id.clone());
+        ws.sections.push(section);
+        Ok(ws)
+    }
+
     /// The folders of its projects, for the list of recent workspaces: those its terminals were opened
     /// in, then those of projects with no terminal. With no project, the one it was opened with.
     pub fn folders(&self) -> Vec<&Path> {
@@ -377,6 +417,48 @@ pub fn parse_state(text: &str) -> State {
         .map(|arr| arr.iter().filter_map(Value::as_str).filter(|id| workspaces.iter().any(|w| w.id == *id)).map(String::from).collect())
         .unwrap_or_default();
     State { version: 1, workspaces, open_windows }
+}
+
+/// VS Code's JSON with comments and trailing commas, as plain JSON.
+fn strip_jsonc(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let (mut i, mut in_str) = (0, false);
+    while i < b.len() {
+        let ch = b[i];
+        if in_str {
+            out.push(ch);
+            if ch == b'\\' && i + 1 < b.len() {
+                out.push(b[i + 1]);
+                i += 1;
+            } else if ch == b'"' {
+                in_str = false;
+            }
+            i += 1;
+        } else if ch == b'"' {
+            in_str = true;
+            out.push(ch);
+            i += 1;
+        } else if b[i..].starts_with(b"//") {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if b[i..].starts_with(b"/*") {
+            i = text[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+        } else if ch == b'}' || ch == b']' {
+            // Drop a comma left before the closing bracket.
+            let end = out.iter().rposition(|c| !c.is_ascii_whitespace());
+            if let Some(e) = end.filter(|&e| out[e] == b',') {
+                out.remove(e);
+            }
+            out.push(ch);
+            i += 1;
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 const MAX_WORKSPACES: usize = 50;
@@ -722,5 +804,43 @@ mod tests {
         assert_eq!(time_ago(now - 3 * 3_600_000, now), "3 hours ago");
         assert_eq!(time_ago(now - 26 * 3_600_000, now), "yesterday");
         assert_eq!(time_ago(now - 5 * 86_400_000, now), "5 days ago");
+    }
+
+    #[test]
+    fn imports_code_workspace_with_comments() {
+        let dir = std::env::temp_dir().join(format!("tern-cws-{}", new_id()));
+        std::fs::create_dir_all(dir.join("api")).unwrap();
+        // macOS temp dirs sit behind the /var -> /private/var symlink; imports store real paths.
+        let dir = dir.canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        let file = dir.join("My App.code-workspace");
+        std::fs::write(
+            &file,
+            r#"{
+              // Cursor writes comments and trailing commas
+              "folders": [
+                { "name": "Backend (django)", "path": "api" }, /* relative */
+                { "path": "./web", },
+                { "path": "missing" },
+                { "path": "api" },
+              ],
+              "settings": { "url": "http://x//y" },
+            }"#,
+        )
+        .unwrap();
+        let w = Workspace::from_code_workspace(&file).unwrap();
+        assert_eq!(w.name, "My App");
+        let names: Vec<_> = w.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Backend (django)", "web"], "missing and repeated folders are left out");
+        assert_eq!(w.terminals[1].cwd, dir.join("web"));
+        assert_eq!(w.terminals[1].group.as_ref(), Some(&w.groups[1].id));
+        assert_eq!(w.active_terminal_id.as_ref(), Some(&w.terminals[0].id));
+        assert_eq!(w.sections.len(), 1);
+        assert_eq!(w.sections[0].name, "My App");
+        assert!(w.groups.iter().all(|g| g.section.as_ref() == Some(&w.sections[0].id)), "every project is in the workspace's section");
+        assert_eq!(w.clone().normalize(), w, "already valid as saved state");
+        std::fs::write(&file, r#"{"folders":[{"path":"nope"}]}"#).unwrap();
+        assert!(Workspace::from_code_workspace(&file).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

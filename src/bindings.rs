@@ -367,6 +367,8 @@ pub fn commands() -> Vec<Command> {
         cmd("settings", "Settings", General, &["cmd-,"], Box::new(OpenSettings)).listed("icons/settings.svg", &["preferences", "theme", "font"]),
         cmd("newWindow", "New window", General, &["shift-cmd-n"], Box::new(NewWindow)).listed("icons/panel-left.svg", &[]),
         cmd("openFolder", "Open folder…", General, &["cmd-o"], Box::new(OpenFolder)).listed("icons/folder-open.svg", &["workspace"]),
+        cmd("importCodeWorkspace", "Import VS Code / Cursor workspace…", General, &[], Box::new(ImportCodeWorkspace))
+            .listed("icons/folder-open.svg", &["workspace", "code-workspace", "vscode", "cursor", "import"]),
         cmd("checkForUpdates", "Check for updates", General, &[], Box::new(CheckForUpdates)).listed("icons/download.svg", &["version", "upgrade"]),
         // In the menus or a shortcut only.
         cmd("commandPalette", "Command palette…", General, &["shift-cmd-p"], Box::new(CommandPalette)),

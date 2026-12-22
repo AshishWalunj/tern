@@ -161,7 +161,7 @@ impl Render for WelcomeView {
                                 .text_size(px(15.))
                                 .line_height(px(23.))
                                 .text_color(c(theme::MUTED))
-                                .child("Your terminals, saved with their folders. Open a folder to start, or pick up where you left off."),
+                                .child("Your terminals, saved with their folders. Open a folder, bring over a .code-workspace from VS Code or Cursor, or pick up where you left off."),
                         )
                         .child(
                             div().flex().child(
@@ -186,6 +186,26 @@ impl Render for WelcomeView {
                                         bindings::shortcut("openFolder", cx)
                                             .map(|keys| div().px(px(5.)).rounded(px(4.)).bg(theme::hexa(0x000000, 0.16)).text_size(px(11.)).child(keys)),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .id("import-code-workspace")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .flex_none()
+                                    .ml(px(10.))
+                                    .px(px(14.))
+                                    .py(px(8.))
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(c(theme::LINE))
+                                    .bg(c(theme::SURFACE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .hover(|s| s.bg(c(theme::HOVER)))
+                                    .on_click(move |_, _, cx| app::import_code_workspace(Some(me), cx))
+                                    .child(ui::icon("icons/folder-open.svg", 16.).text_color(c(theme::MUTED)))
+                                    .child("Import VS Code / Cursor workspace"),
                             ),
                         )
                         .child(list),

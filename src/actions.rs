@@ -13,6 +13,7 @@ actions!(
         NewTextFile,
         NewWindow,
         OpenFolder,
+        ImportCodeWorkspace,
         SaveFile,
         CloseTab,
         CloseWindow,

@@ -2183,6 +2183,23 @@ impl WorkspaceView {
 
     // ---------- actions ----------
 
+    fn on_import_code_workspace(&mut self, _: &ImportCodeWorkspace, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        app::pick_code_workspace(Some(window.window_handle()), cx, move |imported, cx| {
+            let _ = this.update(cx, |this, cx| this.add_imported(imported, cx));
+        });
+    }
+
+    /// An imported workspace's projects, added at the end of the list under its section.
+    fn add_imported(&mut self, imported: Workspace, cx: &mut Context<Self>) {
+        self.ws.sections.extend(imported.sections);
+        self.ws.groups.extend(imported.groups);
+        for t in imported.terminals {
+            self.add_terminal(t.cwd, None, t.group, self.terminals.len(), cx);
+        }
+        self.after_group_change(cx);
+    }
+
     fn on_new_project(&mut self, _: &NewProject, _: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) });
         cx.spawn(async move |this, cx| {
@@ -2465,11 +2482,17 @@ impl WorkspaceView {
                 ok
             }
             "project" => {
-                // Projects: "new" (a folder, as ⌘N adds one); by place in the list, "select", "rename",
+                // Projects: "new" (a folder, as ⌘N adds one), "import" (a .code-workspace); by place in the list, "select", "rename",
                 // "color" (value), "copy_path" and "new_terminal", as the project's row and its menu do.
                 match req["op"].as_str().unwrap_or("") {
                     "new" => match req["path"].as_str() {
                         Some(p) => self.add_project(PathBuf::from(p), cx),
+                        None => return serde_json::json!({"error": "path missing"}),
+                    },
+                    // A .code-workspace file, as File → Import VS Code / Cursor workspace… adds it after its picker.
+                    "import" => match req["path"].as_str().map(|p| Workspace::from_code_workspace(std::path::Path::new(p))) {
+                        Some(Ok(imported)) => self.add_imported(imported, cx),
+                        Some(Err(e)) => return serde_json::json!({"error": e.to_string()}),
                         None => return serde_json::json!({"error": "path missing"}),
                     },
                     op @ ("select" | "rename" | "color" | "copy_path" | "new_terminal" | "new_section" | "to_section" | "close" | "close_terminals") => {
@@ -2902,7 +2925,10 @@ impl WorkspaceView {
                             menu =
                                 menu.item(PopupMenuItem::new(format!("{}    {}", w.name, hint)).on_click(move |_, _, cx| app::open_workspace(&wid, None, cx)));
                         }
-                        menu.separator().menu("Open folder…", Box::new(OpenFolder)).menu("New window", Box::new(NewWindow))
+                        menu.separator()
+                            .menu("Open folder…", Box::new(OpenFolder))
+                            .menu("Import VS Code / Cursor workspace…", Box::new(ImportCodeWorkspace))
+                            .menu("New window", Box::new(NewWindow))
                     })
                     .into_any_element()
             }
@@ -3923,6 +3949,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_new_terminal_in_folder))
             .on_action(cx.listener(Self::on_new_project))
+            .on_action(cx.listener(Self::on_import_code_workspace))
             .on_action(cx.listener(Self::on_new_text_file))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_close_window))
