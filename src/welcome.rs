@@ -13,6 +13,8 @@ use crate::ui;
 
 pub struct WelcomeView {
     focus: FocusHandle,
+    /// The Christmas greeting while it plays (`festive.rs`): whether its snow falls.
+    greeting: Option<bool>,
 }
 
 impl WelcomeView {
@@ -27,7 +29,9 @@ impl WelcomeView {
         })
         .detach();
         cx.observe_window_appearance(window, |_, _, cx| crate::settings::appearance_changed(cx)).detach();
-        WelcomeView { focus }
+        let mut view = WelcomeView { focus, greeting: None };
+        view.greeting = crate::festive::claim(cx, |v| &mut v.greeting);
+        view
     }
 
     fn this_window(window: &Window) -> AnyWindowHandle {
@@ -131,6 +135,7 @@ impl Render for WelcomeView {
 
         div()
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -192,5 +197,6 @@ impl Render for WelcomeView {
                 ),
             )
             .child(bindings::layer(Scope::Anywhere, |_, _| {}))
+            .children(self.greeting.map(crate::festive::overlay))
     }
 }

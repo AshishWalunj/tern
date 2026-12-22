@@ -212,6 +212,8 @@ pub struct WorkspaceView {
     /// A short message at the bottom of the window, such as what Format document did.
     notice: Option<Notice>,
     notice_seq: u64,
+    /// The Christmas greeting while it plays (`festive.rs`): whether its snow falls.
+    greeting: Option<bool>,
     _subs: Vec<Subscription>,
     _disk: Task<()>,
 }
@@ -363,10 +365,12 @@ impl WorkspaceView {
             remote: None,
             notice: None,
             notice_seq: 0,
+            greeting: None,
             _subs: vec![],
             _disk: disk,
             ws,
         };
+        view.greeting = crate::festive::claim(cx, |v| &mut v.greeting);
 
         // Start each saved terminal in its folder. A window with neither a terminal nor a project
         // starts one; a window whose projects have none starts none.
@@ -4027,6 +4031,7 @@ impl Render for WorkspaceView {
             .children(remote)
             .children(corner)
             .children(palette)
+            .children(self.greeting.map(crate::festive::overlay))
     }
 }
 

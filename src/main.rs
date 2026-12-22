@@ -13,6 +13,7 @@ mod control;
 mod definition;
 mod editor;
 mod explorer;
+mod festive;
 mod format;
 mod git;
 mod gitpanel;
@@ -111,6 +112,7 @@ fn main() {
     application.run(|cx: &mut App| {
         gpui_kit::init(cx);
         settings::init(cx);
+        festive::init(cx);
         cx.set_global(app::AppState::new());
         update::init(cx);
         tether::init(cx);
