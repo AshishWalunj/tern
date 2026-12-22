@@ -376,6 +376,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Check open files for outside changes every 2 s, always | Agents and builds change files while the window is in the background. |
 | Save to `state.json` in Application Support; import the Electron `workspaces.json` on first run | Workspaces carry over from the Electron version. |
 | Control socket (`tern.sock`, mode 0600) accepts only "open this file" unless started with `TERN_TEST=1` | The `tern <file>` command needs it; typing, reading state and screenshots are test-only. |
+| Tests keep Tern behind other apps (`TERN_TEST=1`); benchmarks keep it in front (`TERN_TEST=front`) | A test run shouldn't take the keyboard. But GPUI draws less in an app that isn't the active one, and nothing in a covered window, so a benchmark there would pass a Tern that got heavier. |
 | Find the `tern` command next to the app, or by walking up to the repo | A path baked in at build time broke after the repo moved. |
 | Build the app in `target/app.noindex/` | Spotlight indexed the build copy and listed Tern twice. |
 | Mouse wheel: reports to programs that ask, ↑/↓ in other full-screen programs, else scrollback | What other terminals do; Claude Code's full-screen mode scrolls its own view from wheel reports. |

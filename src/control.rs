@@ -75,6 +75,13 @@ pub fn testing() -> bool {
     std::env::var_os("TERN_TEST").is_some()
 }
 
+/// Whether to stay behind other apps: under a test, so a run doesn't take the keyboard from the person at the
+/// Mac. Not under a benchmark (TERN_TEST=front): GPUI draws a window less often while its app isn't the active
+/// one, and not at all while others cover it, so it would measure a lighter Tern than people use.
+pub fn in_background() -> bool {
+    std::env::var_os("TERN_TEST").is_some_and(|v| v != "front")
+}
+
 fn welcome_window(cx: &App) -> Option<AnyWindowHandle> {
     cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h)
 }
@@ -103,7 +110,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             match target {
                 Some((handle, view)) => {
                     let _ = handle.update(cx, |_, window, cx| {
-                        window.activate_window();
+                        app::raise(window, cx);
                         let _ = view.update(cx, |v, cx| v.open_path(path, line, window, cx));
                     });
                     json!({"ok": true})
@@ -116,6 +123,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let mut windows = Vec::new();
             for (handle, view) in workspace_views(cx) {
                 let Some(view) = view.upgrade() else { continue };
+                // What a test reads (row bounds, the accent) is as last drawn, and a window behind others may not have drawn yet.
+                let _ = handle.update(cx, |_, window, cx| draw_now(window, cx));
                 let mut state = view.read(cx).test_state(cx);
                 state["fullScreen"] = json!(handle.update(cx, |_, window, _| window.is_fullscreen()).unwrap_or(false));
                 windows.push(state);
@@ -280,9 +289,12 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
         if req["hold"] != true {
-            // Deferred, so it is an event of its own, as each of these is from macOS.
+            // Deferred, so it is an event of its own, as each of these is from macOS. What GPUI turns a
+            // drop (`FileDropEvent::Submit`) into, less its bringing Tern to the front: a test run
+            // shouldn't take the keyboard from the person at the Mac.
             window.defer(cx, move |window, cx| {
-                window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+                let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
             });
         }
         return json!({"ok": true});

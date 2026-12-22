@@ -176,6 +176,12 @@ try {
   s = await waitFor((s) => s.workspaces.some((w) => w.tabs.includes('b.txt')));
   check(s.workspaces.filter((w) => w.tabs.includes('b.txt')).map((w) => w.id).join() === 'w' && s.welcome === 1,
     `a file opens in the workspace in front, behind the welcome window (${s.workspaces.map((w) => `${w.name} ${brief(w)}`).join(', ')})`);
+  // `tern <file>` brings its workspace forward as well: the one opened first.
+  await send({ cmd: 'open', path: notes });
+  await open(dir('other/a.txt'));
+  s = await waitFor((s) => s.workspaces.some((w) => w.tabs.includes('a.txt')));
+  check(s.workspaces.filter((w) => w.tabs.includes('a.txt')).map((w) => w.name).join() === 'plain',
+    `and then in the one \`tern <file>\` brought forward (${s.workspaces.map((w) => `${w.name} ${brief(w)}`).join(', ')})`);
   await quit();
 
   // ---- only the welcome window: the workspace takes its place ----

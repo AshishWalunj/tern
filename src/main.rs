@@ -139,7 +139,7 @@ fn main() {
         if cx.global::<app::AppState>().windows.is_empty() {
             app::open_welcome(cx);
         }
-        cx.activate(true);
+        app::activate(cx);
         cx.spawn(async move |cx| {
             while let Some(urls) = opened.next().await {
                 cx.update(|cx| app::open_urls(&urls, cx));

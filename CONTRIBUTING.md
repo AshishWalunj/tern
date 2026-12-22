@@ -148,8 +148,9 @@ node tests/bench-projects.mjs                # five projects at once: memory and
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
-through the control socket, so they don't touch your workspaces. A window appears while they run. Set `TERN_SHOTS`
-to a folder to keep their screenshots, and `TERN_KEEP=1` to keep their temporary files.
+through the control socket, so they don't touch your workspaces. Its window opens behind the app you are using, so
+you can keep working while they run. Set `TERN_SHOTS` to a folder to keep their screenshots, and `TERN_KEEP=1` to
+keep their temporary files.
 
 To check the Intel build on an Apple silicon Mac, build it with `cargo build --features test-support --target
 x86_64-apple-darwin` and pass `target/x86_64-apple-darwin/debug/tern` to a test: it runs under Rosetta. On macOS 27,
@@ -187,7 +188,8 @@ reading its code, by pushing its branch to this repository: `gh pr checkout 57`,
 
 For changes to drawing, terminals, panels or anything that runs in the background, run both scripts on `main` and on
 your branch and put both results in the pull request: the budget is set for CircleCI's Mac, so on your own Mac
-compare before and after. `node tests/compare-ide.mjs <three folders>` compares
+compare before and after. The benchmarks start Tern in front of your other apps (`TERN_TEST=front`); leave it there,
+because a covered window isn't drawn and would measure too light. `node tests/compare-ide.mjs <three folders>` compares
 Tern with VS Code, Cursor and Antigravity on three projects with Claude Code in each (the README's table). `node tests/compare.mjs <three
 folders>` compares Tern with Terminal and Warp on the same work.
 

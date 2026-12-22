@@ -146,7 +146,7 @@ if (warpMain.length) {
   const terminals = dirs.map((cwd, i) => ({ id: `t${i}`, cwd }));
   fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'compare', folder: dirs[0], terminals, activeTerminalId: 't0', openFiles: [],
     layout: { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 }, bounds: { x: 0, y: 33, width: winW, height: winH } }] }));
-  const child = spawn(ternBin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
+  const child = spawn(ternBin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: 'front' }, stdio: 'ignore' });
   let c;
   for (let i = 0; i < 100 && !c; i++) {
     await sleep(100);
